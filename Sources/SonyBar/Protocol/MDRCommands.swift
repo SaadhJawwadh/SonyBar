@@ -83,10 +83,13 @@ public enum MDRCommands {
         [CommandID.speakToChatGet.rawValue, (modelFamily == .wh1000xm6) ? 0x02 : 0x0C]
     }
 
-    public static func setSpeakToChat(enabled: Bool, modelFamily: SonyModelFamily, sensitivity: UInt8 = 0x00, timeout: UInt8 = 0x01) -> [UInt8] {
+    public static func setSpeakToChat(enabled: Bool, modelFamily: SonyModelFamily, sensitivity: UInt8 = 0x01, timeout: UInt8 = 0x01) -> [UInt8] {
+        // Sony MDR V2 Speak-to-Chat uses INVERTED boolean bytes: 0x00 = ON, 0x01 = OFF.
+        // Byte 3 is previewMode (0x00 = Preview ON -> forces Ambient 20/20, 0x01 = Preview OFF).
         let sonyFlag: UInt8 = enabled ? 0x00 : 0x01
         if modelFamily == .wh1000xm6 {
-            return [CommandID.speakToChatSet.rawValue, 0x02, sonyFlag, sensitivity, timeout]
+            let safePreviewOff: UInt8 = (sensitivity == 0x00) ? 0x01 : sensitivity
+            return [CommandID.speakToChatSet.rawValue, 0x02, sonyFlag, safePreviewOff, timeout]
         }
         return [CommandID.speakToChatSet.rawValue, 0x0C, sonyFlag]
     }
