@@ -105,7 +105,7 @@ struct DeviceAndProtocolTests {
         let valid1 = FastPairProtocol.encode(
             group: FastPairProtocol.MessageGroup.deviceInformation.rawValue,
             code: FastPairProtocol.DeviceInfoCode.batteryUpdated.rawValue,
-            data: [0x80 | 75, 60, 90]
+            data: [UInt8(0x80 | 75), 60, 90]
         )
         let valid2 = FastPairProtocol.encode(
             group: FastPairProtocol.MessageGroup.acknowledgement.rawValue,
@@ -123,7 +123,7 @@ struct DeviceAndProtocolTests {
 
         let packets = FastPairProtocol.extractPackets(from: &stream)
         #expect(packets.count == 2)
-        #expect(packets[0] == FastPairProtocol.Packet(group: 0x03, code: 0x03, data: [0x80 | 75, 60, 90]))
+        #expect(packets[0] == FastPairProtocol.Packet(group: 0x03, code: 0x03, data: [UInt8(0x80 | 75), 60, 90]))
         #expect(packets[1] == FastPairProtocol.Packet(group: 0xFF, code: 0x01, data: []))
         #expect(stream == incomplete)
     }
@@ -133,14 +133,14 @@ struct DeviceAndProtocolTests {
         let batteryPacket = FastPairProtocol.Packet(
             group: FastPairProtocol.MessageGroup.deviceInformation.rawValue,
             code: FastPairProtocol.DeviceInfoCode.batteryUpdated.rawValue,
-            data: [0x80 | 75, 60, 0x7F]
+            data: [UInt8(0x80 | 75), 60, 0x7F]
         )
         #expect(
             FastPairProtocol.parse(batteryPacket)
                 == .battery(left: 75, leftCharging: true, right: 60, rightCharging: false, cradle: nil, cradleCharging: false)
         )
 
-        let chargingInvalid = FastPairProtocol.Packet(group: 0x03, code: 0x03, data: [0xFF, 0x7F, 0x80 | 50])
+        let chargingInvalid = FastPairProtocol.Packet(group: 0x03, code: 0x03, data: [0xFF, 0x7F, UInt8(0x80 | 50)])
         #expect(
             FastPairProtocol.parse(chargingInvalid)
                 == .battery(left: nil, leftCharging: true, right: nil, rightCharging: false, cradle: 50, cradleCharging: true)
