@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 public struct DeviceHeaderView: View {
     private let devices: [SonyDevice]
@@ -30,7 +31,7 @@ public struct DeviceHeaderView: View {
     }
 
     public var body: some View {
-        SonyBarCard {
+        SonyBarCard(prominence: .elevated) {
             VStack(alignment: .leading, spacing: 10) {
                 if devices.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -162,7 +163,9 @@ public struct DeviceHeaderView: View {
     }
 
     private var routeAudioRow: some View {
-        HStack(spacing: 6) {
+        let shape = RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
+
+        return HStack(spacing: 6) {
             Image(systemName: "speaker.wave.2")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
@@ -178,7 +181,12 @@ public struct DeviceHeaderView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: shape)
+        .overlay {
+            shape
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .combine)
         .accessibilityHint("Sets \(selectedDevice.name) as the macOS audio output device")
     }
@@ -421,7 +429,9 @@ private struct BatteryPill: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let shape = RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 if let isActive {
                     Circle()
@@ -482,7 +492,12 @@ private struct BatteryPill: View {
         .padding(.top, 6)
         .padding(.bottom, 5)
         .frame(maxWidth: fullWidth ? .infinity : nil)
-        .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: shape)
+        .overlay {
+            shape
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(accessibilityValue)

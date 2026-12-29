@@ -10,9 +10,8 @@ public struct MenuBarPopoverView: View {
     @ObservedObject var updater: UpdateService
     @ObservedObject var diagnostics: DiagnosticsLogger
     @ObservedObject var hotkeys: HotkeyService
-
-    @State private var showingSettings = false
-    @State private var selectedSettingsTab: SettingsTab = .general
+    @ObservedObject var navigation: PopoverNavigationState
+    private let onDismissPopover: () -> Void
 
     public init(
         bluetooth: BluetoothManager,
@@ -22,7 +21,9 @@ public struct MenuBarPopoverView: View {
         systemAudio: SystemAudioService,
         updater: UpdateService,
         diagnostics: DiagnosticsLogger,
-        hotkeys: HotkeyService
+        hotkeys: HotkeyService,
+        navigation: PopoverNavigationState,
+        onDismissPopover: @escaping () -> Void
     ) {
         self.bluetooth = bluetooth
         self.settings = settings
@@ -32,6 +33,8 @@ public struct MenuBarPopoverView: View {
         self.updater = updater
         self.diagnostics = diagnostics
         self.hotkeys = hotkeys
+        self.navigation = navigation
+        self.onDismissPopover = onDismissPopover
     }
 
     private var appVersion: String {
@@ -42,9 +45,8 @@ public struct MenuBarPopoverView: View {
     public var body: some View {
         VStack(spacing: 0) {
             topBar
-            Divider()
 
-            if showingSettings {
+            if navigation.showingSettings {
                 SettingsView(
                     settings: settings,
                     announcements: announcements,
@@ -53,7 +55,7 @@ public struct MenuBarPopoverView: View {
                     diagnostics: diagnostics,
                     bluetooth: bluetooth,
                     hotkeys: hotkeys,
-                    selectedTab: $selectedSettingsTab
+                    selectedTab: $navigation.selectedSettingsTab
                 )
             } else if !bluetooth.isBluetoothPoweredOn {
                 VStack(spacing: 10) {
@@ -62,7 +64,8 @@ public struct MenuBarPopoverView: View {
                     }
                     BluetoothOffView(onOpenBluetoothSettings: openBluetoothSettings)
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
                 .fixedSize(horizontal: false, vertical: true)
             } else if let device = bluetooth.selectedDevice {
                 VStack(spacing: 10) {
@@ -113,7 +116,8 @@ public struct MenuBarPopoverView: View {
                         }
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 10) {
@@ -125,11 +129,11 @@ public struct MenuBarPopoverView: View {
                         onOpenBluetoothSettings: openBluetoothSettings
                     )
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
                 .fixedSize(horizontal: false, vertical: true)
             }
 
-            Divider()
             footerBar
         }
         .frame(width: SonyBarTheme.popoverWidth)
@@ -152,9 +156,9 @@ public struct MenuBarPopoverView: View {
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 1)
-                    .background(.quaternary, in: Capsule())
+                    .background(Color.primary.opacity(0.08), in: Capsule())
             }
 
             Spacer()
@@ -174,10 +178,10 @@ public struct MenuBarPopoverView: View {
             .accessibilityLabel("Refresh paired devices")
 
             Button(action: toggleSettings) {
-                Image(systemName: showingSettings ? "chevron.left.circle.fill" : "gearshape")
+                Image(systemName: navigation.showingSettings ? "chevron.left.circle.fill" : "gearshape")
                     .font(.system(size: 13, weight: .medium))
                     .overlay(alignment: .topTrailing) {
-                        if updater.hasAvailableUpdate && !showingSettings {
+                        if updater.hasAvailableUpdate && !navigation.showingSettings {
                             Circle()
                                 .fill(Color.accentColor)
                                 .frame(width: 5, height: 5)
@@ -187,11 +191,12 @@ public struct MenuBarPopoverView: View {
                     }
             }
             .buttonStyle(HoverIconButtonStyle(size: 24, cornerRadius: 6))
-            .help(showingSettings ? "Back to Controls (⌘,)" : "Settings (⌘,)")
-            .accessibilityLabel(showingSettings ? "Back to Controls" : "Settings")
+            .help(navigation.showingSettings ? "Back to Controls (⌘,)" : "Settings (⌘,)")
+            .accessibilityLabel(navigation.showingSettings ? "Back to Controls" : "Settings")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
     }
 
     // MARK: - Footer Bar
@@ -212,14 +217,15 @@ public struct MenuBarPopoverView: View {
             .help("Quit SonyBar (⌘Q)")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 11)
     }
 
     // MARK: - Keyboard Shortcuts
 
     private var keyboardShortcutHandlers: some View {
         Group {
-            if !showingSettings,
+            if !navigation.showingSettings,
                bluetooth.isBluetoothPoweredOn,
                let device = bluetooth.selectedDevice,
                device.isConnected {
@@ -231,10 +237,14 @@ public struct MenuBarPopoverView: View {
                     .keyboardShortcut("3", modifiers: [])
             }
 
-            if showingSettings {
-                Button("") { showingSettings = false }
-                    .keyboardShortcut(.escape, modifiers: [])
+            Button("") {
+                if navigation.showingSettings {
+                    navigation.showingSettings = false
+                } else {
+                    onDismissPopover()
+                }
             }
+            .keyboardShortcut(.escape, modifiers: [])
 
             Button("") { triggerRefresh() }
                 .keyboardShortcut("r", modifiers: .command)
@@ -260,10 +270,10 @@ public struct MenuBarPopoverView: View {
     }
 
     private func toggleSettings() {
-        if !showingSettings && updater.hasAvailableUpdate {
-            selectedSettingsTab = .updates
+        if !navigation.showingSettings && updater.hasAvailableUpdate {
+            navigation.selectedSettingsTab = .updates
         }
-        showingSettings.toggle()
+        navigation.showingSettings.toggle()
     }
 
     private func openBluetoothSettings() {
@@ -296,24 +306,25 @@ private struct BluetoothOffView: View {
     let onOpenBluetoothSettings: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "bolt.horizontal.circle")
-                .font(.system(size: 32))
-                .foregroundStyle(.red)
-                .accessibilityHidden(true)
-            Text("Bluetooth is Turned Off")
-                .font(.system(size: 13, weight: .semibold))
-            Text("Turn on Bluetooth in System Settings to detect and control your headphones.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Open Bluetooth Settings", action: onOpenBluetoothSettings)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+        SonyBarCard(prominence: .elevated, padding: 18) {
+            VStack(spacing: 10) {
+                Image(systemName: "bolt.horizontal.circle")
+                    .font(.system(size: 32))
+                    .foregroundStyle(.red)
+                    .accessibilityHidden(true)
+                Text("Bluetooth is Turned Off")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Turn on Bluetooth in System Settings to detect and control your headphones.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Bluetooth Settings", action: onOpenBluetoothSettings)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -322,7 +333,7 @@ private struct DisconnectedCardView: View {
     let onConnect: () -> Void
 
     var body: some View {
-        SonyBarCard(padding: 16, cornerRadius: 10) {
+        SonyBarCard(padding: 16) {
             VStack(spacing: 10) {
                 Image(systemName: device.formFactor.sfSymbolName)
                     .font(.system(size: 28))
@@ -350,23 +361,24 @@ private struct EmptyDevicesView: View {
     let onOpenBluetoothSettings: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "headphones")
-                .font(.system(size: 32))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text("No Supported Headphones Found")
-                .font(.system(size: 13, weight: .semibold))
-            Text(message)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Open Bluetooth Settings", action: onOpenBluetoothSettings)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+        SonyBarCard(prominence: .elevated, padding: 18) {
+            VStack(spacing: 10) {
+                Image(systemName: "headphones")
+                    .font(.system(size: 32))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("No Supported Headphones Found")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Bluetooth Settings", action: onOpenBluetoothSettings)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity)
     }
 }

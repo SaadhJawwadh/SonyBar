@@ -49,7 +49,7 @@ public struct NoiseControlView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                         }
-                        .buttonStyle(HoverTileButtonStyle(isSelected: isSelected, cornerRadius: 9))
+                        .buttonStyle(HoverTileButtonStyle(isSelected: isSelected, cornerRadius: 10))
                         .help("\(modeLabel) (\(index + 1))")
                         .accessibilityLabel(modeLabel)
                         .accessibilityHint("Shortcut \(index + 1)")
@@ -78,16 +78,13 @@ public struct NoiseControlView: View {
                         .accessibilityLabel("Ambient Sound Level")
                         .accessibilityValue("\(Int(sliderValue.rounded())) of 20")
 
-                        Toggle(
+                        AlignedToggleRow(
                             "Voice Passthrough (Focus on Voice)",
                             isOn: Binding(
                                 get: { device.focusOnVoice },
                                 set: { onFocusVoiceToggle($0) }
                             )
                         )
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11.5))
                     }
                     .padding(.top, 4)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))

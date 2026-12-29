@@ -11,7 +11,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-/// Inline 4-tab Settings panel rendered directly inside SonyBar's single menu bar popover.
+/// Inline 4-tab Settings panel rendered directly inside SonyBar's frosted rounded popover.
 public struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var announcements: AnnouncementService
@@ -37,6 +37,7 @@ public struct SettingsView: View {
 
     private static let logTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
@@ -97,13 +98,11 @@ public struct SettingsView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Settings Section", selection: activeTabBinding) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PopoverSegmentedBar(
+                items: SettingsTab.allCases,
+                selection: activeTabBinding,
+                title: { $0.rawValue }
+            )
 
             switch activeTabBinding.wrappedValue {
             case .general:
@@ -116,7 +115,8 @@ public struct SettingsView: View {
                 systemTab
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             announcements.refreshNotificationStatus()
@@ -136,7 +136,7 @@ public struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     cardTitle("Menu Bar & Startup")
 
-                    Toggle("Only show menu bar icon when connected", isOn: $settings.hideIconWhenDisconnected)
+                    AlignedToggleRow("Only show icon when connected", isOn: $settings.hideIconWhenDisconnected)
 
                     HStack {
                         Text("Menu Bar Style")
@@ -151,7 +151,7 @@ public struct SettingsView: View {
                         .frame(width: 145)
                     }
 
-                    Toggle(
+                    AlignedToggleRow(
                         "Launch SonyBar at login",
                         isOn: Binding(
                             get: { launchAtLogin.isEnabled },
@@ -184,9 +184,6 @@ public struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 12))
             }
 
             SonyBarCard {
@@ -209,7 +206,7 @@ public struct SettingsView: View {
 
                     Divider()
 
-                    Toggle("Low-Battery Alert", isOn: $settings.lowBatteryAlertEnabled)
+                    AlignedToggleRow("Low-Battery Alert", isOn: $settings.lowBatteryAlertEnabled)
 
                     if settings.lowBatteryAlertEnabled {
                         VStack(alignment: .leading, spacing: 3) {
@@ -233,19 +230,16 @@ public struct SettingsView: View {
                             )
                         }
 
-                        Toggle("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
+                        AlignedToggleRow("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
                     }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 12))
             }
 
             SonyBarCard {
                 VStack(alignment: .leading, spacing: 8) {
                     cardTitle("Global Shortcuts")
 
-                    Toggle("Enable global hotkeys", isOn: $settings.globalHotkeysEnabled)
+                    AlignedToggleRow("Enable global hotkeys", isOn: $settings.globalHotkeysEnabled)
 
                     VStack(spacing: 5) {
                         ForEach(HotkeyAction.allCases) { action in
@@ -272,9 +266,6 @@ public struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 12))
             }
         }
     }
@@ -286,10 +277,10 @@ public struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 cardTitle("Connection Announcements")
 
-                Toggle("Announce aloud when connected", isOn: $settings.speakOnConnect)
-                Toggle("Announce aloud when disconnected", isOn: $settings.speakOnDisconnect)
-                Toggle("Include battery level in announcement", isOn: $settings.includeBatteryInAnnouncement)
-                Toggle("Show macOS notification banner", isOn: $settings.showBannerNotification)
+                AlignedToggleRow("Announce aloud when connected", isOn: $settings.speakOnConnect)
+                AlignedToggleRow("Announce aloud when disconnected", isOn: $settings.speakOnDisconnect)
+                AlignedToggleRow("Include battery level", isOn: $settings.includeBatteryInAnnouncement)
+                AlignedToggleRow("Show notification banner", isOn: $settings.showBannerNotification)
 
                 notificationPermissionRow
 
@@ -346,9 +337,6 @@ public struct SettingsView: View {
                 .controlSize(.small)
                 .padding(.top, 2)
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .font(.system(size: 12))
         }
         .onAppear {
             announcements.refreshNotificationStatus()
@@ -415,15 +403,15 @@ public struct SettingsView: View {
                             .monospacedDigit()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(.quaternary, in: Capsule())
+                            .background(Color.primary.opacity(0.08), in: Capsule())
                         Text("build \(appBuild)")
                             .font(.system(size: 10))
                             .monospacedDigit()
                             .foregroundStyle(.tertiary)
                     }
 
-                    Toggle("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
-                    Toggle("Include pre-release updates", isOn: $settings.includePrereleaseUpdates)
+                    AlignedToggleRow("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
+                    AlignedToggleRow("Include pre-release updates", isOn: $settings.includePrereleaseUpdates)
 
                     Divider()
 
@@ -446,7 +434,15 @@ public struct SettingsView: View {
                         Spacer(minLength: 0)
                     }
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button("GitHub Releases") {
+                            updater.openReleasePage()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer(minLength: 4)
+
                         Button {
                             updater.checkForUpdates(userInitiated: true)
                         } label: {
@@ -457,23 +453,13 @@ public struct SettingsView: View {
                                 }
                                 Text("Check for Updates")
                             }
-                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .disabled(updater.state.isUpdateOperationInFlight)
-
-                        Button("GitHub Releases") {
-                            updater.openReleasePage()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                     .padding(.top, 2)
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 12))
             }
 
             if updater.state.shouldShowBanner {
@@ -540,6 +526,7 @@ public struct SettingsView: View {
 
     private var systemTab: some View {
         let connectedCount = bluetooth.devices.filter(\.isConnected).count
+        let logContainerShape = RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
 
         return VStack(alignment: .leading, spacing: 10) {
             SonyBarCard {
@@ -588,22 +575,33 @@ public struct SettingsView: View {
                             .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
                     } else {
                         ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(alignment: .leading, spacing: 5) {
+                            LazyVStack(alignment: .leading, spacing: 6) {
                                 ForEach(Array(diagnostics.entries.reversed())) { entry in
                                     diagnosticRow(entry)
                                 }
                             }
-                            .padding(6)
+                            .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(height: 150)
-                        .background(
-                            .background.opacity(0.65),
-                            in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
-                        )
+                        .frame(height: 152)
+                        .background(Color.primary.opacity(0.05), in: logContainerShape)
+                        .overlay {
+                            logContainerShape
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                                .allowsHitTesting(false)
+                        }
                     }
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button("Clear") {
+                            diagnostics.clear()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(diagnostics.entries.isEmpty)
+
+                        Spacer(minLength: 4)
+
                         Button {
                             copyDiagnosticsReport()
                         } label: {
@@ -611,17 +609,9 @@ public struct SettingsView: View {
                                 didCopyReport ? "Copied!" : "Copy Report",
                                 systemImage: didCopyReport ? "checkmark" : "doc.on.doc"
                             )
-                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-
-                        Button("Clear") {
-                            diagnostics.clear()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(diagnostics.entries.isEmpty)
                     }
                 }
             }
@@ -629,7 +619,9 @@ public struct SettingsView: View {
     }
 
     private func statusTile(label: String, value: String, dotColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let shape = RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 StatusDot(color: dotColor, size: 5.5)
                 Text(label)
@@ -643,13 +635,15 @@ public struct SettingsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            .background.opacity(0.65),
-            in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
-        )
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: shape)
+        .overlay {
+            shape
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
     }
 
     private var activeProtocolSummary: String {
@@ -673,7 +667,7 @@ public struct SettingsView: View {
             }
         }()
 
-        return HStack(alignment: .top, spacing: 5) {
+        return HStack(alignment: .top, spacing: 6) {
             Text(Self.logTimeFormatter.string(from: entry.timestamp))
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.tertiary)
@@ -682,9 +676,9 @@ public struct SettingsView: View {
             Text(entry.category.rawValue)
                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(tint)
-                .padding(.horizontal, 3.5)
+                .padding(.horizontal, 4)
                 .padding(.vertical, 0.5)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
 
             Text(entry.message)
                 .font(.system(size: 10, design: .monospaced))

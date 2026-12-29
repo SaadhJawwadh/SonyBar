@@ -53,10 +53,11 @@ public struct QuickTogglesView: View {
 
                 Divider()
 
-                Toggle(isOn: $settings.speakOnConnect) {
-                    Label("Announce on Connect", systemImage: "megaphone")
-                        .font(.system(size: 12))
-                }
+                AlignedToggleRow(
+                    "Announce on Connect",
+                    systemImage: "megaphone",
+                    isOn: $settings.speakOnConnect
+                )
 
                 Button(action: onAnnounceNow) {
                     Label("Announce Status Now", systemImage: "speaker.wave.3.fill")
@@ -67,8 +68,6 @@ public struct QuickTogglesView: View {
                 .controlSize(.small)
                 .padding(.top, 2)
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
         }
         .onAppear {
             volumeSlider = Double(max(0, min(30, device.volume)))
@@ -135,26 +134,24 @@ public struct QuickTogglesView: View {
 
             Divider()
 
-            Toggle(
+            AlignedToggleRow(
+                "Speak-to-Chat",
+                systemImage: "bubble.left.and.text.bubble.right",
                 isOn: Binding(
                     get: { device.speakToChatEnabled },
                     set: { onSpeakToChatToggle($0) }
                 )
-            ) {
-                Label("Speak-to-Chat", systemImage: "bubble.left.and.text.bubble.right")
-                    .font(.system(size: 12))
-            }
+            )
             .help("Preserves sensitivity and timeout configured in Sony Sound Connect")
 
-            Toggle(
+            AlignedToggleRow(
+                "DSEE Extreme",
+                systemImage: "sparkles",
                 isOn: Binding(
                     get: { device.dseeExtremeEnabled },
                     set: { onDSEEToggle($0) }
                 )
-            ) {
-                Label("DSEE Extreme", systemImage: "sparkles")
-                    .font(.system(size: 12))
-            }
+            )
         }
     }
 

@@ -1,19 +1,27 @@
 import SwiftUI
+import AppKit
 
 // MARK: - Theme Constants
 
-/// Shared layout and motion metrics matching SonyBar's original v1.4 menu bar popover aesthetic.
+/// Shared layout and motion metrics matching SonyBar's frosted rounded menu bar popover aesthetic.
 public enum SonyBarTheme {
-    public static let popoverWidth: CGFloat = 344
+    public static let popoverWidth: CGFloat = 348
+    public static let popoverCornerRadius: CGFloat = 16
     public static let cardCornerRadius: CGFloat = 12
-    public static let innerCornerRadius: CGFloat = 8
+    public static let innerCornerRadius: CGFloat = 9
     public static let snappySpring: Animation = .snappy(duration: 0.2)
 }
 
 // MARK: - Card Container
 
-/// Soft rounded card container modeled on SonyBar v1.4 with a subtle hairline border for Light/Dark crispness.
+/// Soft rounded card container with `.standard` and `.elevated` prominence levels for clean visual hierarchy.
 public struct SonyBarCard<Content: View>: View {
+    public enum Prominence: Sendable {
+        case standard
+        case elevated
+    }
+
+    private let prominence: Prominence
     private let padding: CGFloat
     private let cornerRadius: CGFloat
     private let content: Content
@@ -21,13 +29,33 @@ public struct SonyBarCard<Content: View>: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     public init(
+        prominence: Prominence = .standard,
         padding: CGFloat = 12,
         cornerRadius: CGFloat = SonyBarTheme.cardCornerRadius,
         @ViewBuilder content: () -> Content
     ) {
+        self.prominence = prominence
         self.padding = padding
         self.cornerRadius = cornerRadius
         self.content = content()
+    }
+
+    private var fillColor: Color {
+        switch prominence {
+        case .elevated:
+            return Color(nsColor: .controlBackgroundColor).opacity(0.68)
+        case .standard:
+            return Color.primary.opacity(0.055)
+        }
+    }
+
+    private var borderColor: Color {
+        switch prominence {
+        case .elevated:
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.22 : 0.10)
+        case .standard:
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.18 : 0.08)
+        }
     }
 
     public var body: some View {
@@ -36,15 +64,168 @@ public struct SonyBarCard<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.45), in: shape)
+            .background {
+                shape
+                    .fill(fillColor)
+                    .shadow(
+                        color: prominence == .elevated ? Color.black.opacity(0.07) : .clear,
+                        radius: prominence == .elevated ? 4 : 0,
+                        x: 0,
+                        y: prominence == .elevated ? 1 : 0
+                    )
+            }
             .overlay {
                 shape
-                    .strokeBorder(
-                        Color.primary.opacity(colorSchemeContrast == .increased ? 0.18 : 0.06),
-                        lineWidth: 0.5
-                    )
+                    .strokeBorder(borderColor, lineWidth: 0.5)
                     .allowsHitTesting(false)
             }
+    }
+}
+
+// MARK: - Aligned Toggle Row
+
+/// Full-width row keeping the macOS switch flush-aligned to the trailing edge.
+public struct AlignedToggleRow: View {
+    private let title: String
+    private let systemImage: String?
+    @Binding private var isOn: Bool
+
+    public init(_ title: String, isOn: Binding<Bool>) {
+        self.title = title
+        self.systemImage = nil
+        self._isOn = isOn
+    }
+
+    public init(_ title: String, systemImage: String, isOn: Binding<Bool>) {
+        self.title = title
+        self.systemImage = systemImage
+        self._isOn = isOn
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            if let systemImage {
+                Label(title, systemImage: systemImage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            } else {
+                Text(title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityLabel(title)
+        }
+        .frame(minHeight: 20)
+    }
+}
+
+// MARK: - Continuous Segmented Bar
+
+/// Soft continuous rounded segmented bar that replaces macOS's boxy stock dark-mode segmented control.
+public struct PopoverSegmentedBar<Item: Hashable & Identifiable>: View {
+    private let items: [Item]
+    @Binding private var selection: Item
+    private let title: (Item) -> String
+
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        items: [Item],
+        selection: Binding<Item>,
+        title: @escaping (Item) -> String
+    ) {
+        self.items = items
+        self._selection = selection
+        self.title = title
+    }
+
+    public var body: some View {
+        let trackShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let isSelected = selection == item
+                SegmentedBarButton(
+                    label: title(item),
+                    isSelected: isSelected,
+                    action: {
+                        if reduceMotion {
+                            selection = item
+                        } else {
+                            withAnimation(SonyBarTheme.snappySpring) {
+                                selection = item
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        .padding(2.5)
+        .background(trackShape.fill(Color.primary.opacity(0.065)))
+        .overlay {
+            trackShape
+                .strokeBorder(
+                    Color.primary.opacity(colorSchemeContrast == .increased ? 0.18 : 0.06),
+                    lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct SegmentedBarButton: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var backgroundFill: Color {
+        if isSelected {
+            return Color(nsColor: .controlBackgroundColor).opacity(0.92)
+        }
+        return isHovered ? Color.primary.opacity(0.06) : .clear
+    }
+
+    var body: some View {
+        let pillShape = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background {
+                    pillShape
+                        .fill(backgroundFill)
+                        .shadow(
+                            color: isSelected ? Color.black.opacity(0.14) : .clear,
+                            radius: isSelected ? 2 : 0,
+                            x: 0,
+                            y: isSelected ? 1 : 0
+                        )
+                }
+                .contentShape(pillShape)
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
@@ -110,7 +291,7 @@ public struct HoverTileButtonStyle: ButtonStyle {
     private let isSelected: Bool
     private let cornerRadius: CGFloat
 
-    public init(isSelected: Bool, cornerRadius: CGFloat = 9) {
+    public init(isSelected: Bool, cornerRadius: CGFloat = 10) {
         self.isSelected = isSelected
         self.cornerRadius = cornerRadius
     }
