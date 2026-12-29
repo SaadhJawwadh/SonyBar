@@ -42,9 +42,13 @@ public enum FastPairProtocol {
         while buffer.count >= 4 {
             let start = buffer.startIndex
             let group = buffer[start], code = buffer[start + 1]
+            let isValidGroup = (0x01...0x0A).contains(group) || group == 0xFF
             let len = Int((UInt16(buffer[start + 2]) << 8) | UInt16(buffer[start + 3]))
             let total = 4 + len
-            guard len <= 2048 else { buffer.removeFirst(); continue }
+            guard isValidGroup, len <= 2048 else {
+                buffer.removeFirst()
+                continue
+            }
             guard buffer.count >= total else { break }
             let payload = len > 0 ? Array(buffer[(start + 4)..<(start + total)]) : []
             packets.append(Packet(group: group, code: code, data: payload))

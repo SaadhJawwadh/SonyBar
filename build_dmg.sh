@@ -7,14 +7,29 @@
 set -euo pipefail
 
 APP_NAME="SonyBar"
-VERSION="1.4.0"
 BUNDLE_ID="com.sonybar.macos.app"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLIST_PATH="${ROOT_DIR}/Resources/Info.plist"
+if [[ ! -f "${PLIST_PATH}" ]]; then
+  echo "ERROR: Info.plist not found at ${PLIST_PATH}." >&2
+  exit 1
+fi
+if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
+  VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${PLIST_PATH}")"
+else
+  VERSION="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "${PLIST_PATH}")"
+fi
+if [[ -z "${VERSION}" ]]; then
+  echo "ERROR: Could not read CFBundleShortVersionString from ${PLIST_PATH}." >&2
+  exit 1
+fi
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 DMG_STAGING="${DIST_DIR}/dmg_staging"
+ZIP_PATH="${DIST_DIR}/${APP_NAME}-${VERSION}-arm64.zip"
 DMG_PATH="${DIST_DIR}/${APP_NAME}-${VERSION}-arm64.dmg"
 PKG_PATH="${DIST_DIR}/${APP_NAME}-${VERSION}-arm64.pkg"
+CHECKSUMS_PATH="${DIST_DIR}/SHA256SUMS.txt"
 
 export TMPDIR="/tmp"
 
@@ -51,7 +66,7 @@ cd "${ROOT_DIR}"
 if [[ "$(xcode-select -p 2>/dev/null || true)" == *".app/"* ]]; then
   swift test "${SWIFT_PM_FLAGS[@]}"
 else
-  echo "    Skipping SwiftPM XCTest (Command Line Tools does not bundle XCTest; full Xcode optional)."
+  echo "    Skipping SwiftPM tests (Swift Testing requires full Xcode; Command Line Tools only is optional)."
 fi
 
 echo "==> [3/6] Compiling ${APP_NAME} ${VERSION} (Release, arm64)..."
@@ -59,7 +74,7 @@ swift build -c release --arch arm64 "${SWIFT_PM_FLAGS[@]}"
 BIN_PATH="$(swift build -c release --arch arm64 "${SWIFT_PM_FLAGS[@]}" --show-bin-path)/${APP_NAME}"
 
 echo "==> [4/6] Assembling ${APP_NAME}.app bundle..."
-rm -rf "${APP_BUNDLE}" "${DMG_STAGING}" "${DMG_PATH}" "${PKG_PATH}"
+rm -rf "${APP_BUNDLE}" "${DMG_STAGING}" "${DIST_DIR}/${APP_NAME}-"*.zip "${DIST_DIR}/${APP_NAME}-"*.dmg "${DIST_DIR}/${APP_NAME}-"*.pkg "${CHECKSUMS_PATH}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
@@ -102,13 +117,17 @@ echo "==> [5/6] Signing ${APP_NAME}.app..."
 codesign --force --deep --sign - --identifier "${BUNDLE_ID}" "${APP_BUNDLE}"
 codesign -v --deep --strict "${APP_BUNDLE}"
 
-echo "==> [6/6] Packaging installer..."
+echo "==> [6/6] Packaging OTA archive, installer, and SHA256SUMS..."
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+echo "  OTA Zip    : ${ZIP_PATH}"
+
 mkdir -p "${DMG_STAGING}"
 cp -R "${APP_BUNDLE}" "${DMG_STAGING}/"
 ln -s /Applications "${DMG_STAGING}/Applications"
 
 if hdiutil create -volname "${APP_NAME} Installer" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${DMG_PATH}" >/dev/null 2>&1; then
   rm -rf "${DMG_STAGING}"
+  INSTALLER_PATH="${DMG_PATH}"
   echo "  Installer  : ${DMG_PATH}"
 else
   rm -rf "${DMG_STAGING}"
@@ -121,8 +140,15 @@ else
   chmod +x "${PKG_SCRIPTS}/preinstall" "${PKG_SCRIPTS}/postinstall"
   pkgbuild --root "${PKG_ROOT}" --scripts "${PKG_SCRIPTS}" --install-location /Applications --identifier "${BUNDLE_ID}" --version "${VERSION}" "${PKG_PATH}"
   rm -rf "${PKG_ROOT}" "${PKG_SCRIPTS}"
+  INSTALLER_PATH="${PKG_PATH}"
   echo "  Installer  : ${PKG_PATH}"
 fi
+
+(
+  cd "${DIST_DIR}"
+  shasum -a 256 "$(basename "${ZIP_PATH}")" "$(basename "${INSTALLER_PATH}")" > "SHA256SUMS.txt"
+)
+echo "  Checksums  : ${CHECKSUMS_PATH}"
 
 if [[ "${INSTALL_AFTER}" == "true" ]]; then
   killall "${APP_NAME}" 2>/dev/null || true

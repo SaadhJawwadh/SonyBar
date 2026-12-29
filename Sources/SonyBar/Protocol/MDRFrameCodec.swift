@@ -22,9 +22,10 @@ public struct MDRFrame: Equatable, Sendable {
     }
 }
 
-public enum MDRCodecError: Error, Equatable {
+public enum MDRCodecError: Error, Equatable, Sendable {
     case frameTooShort, missingDelimiters, invalidEscapeSequence
     case invalidDataType(UInt8)
+    case frameTooLarge(Int)
     case lengthMismatch(expected: Int, actual: Int)
     case checksumMismatch(expected: UInt8, actual: UInt8)
 }
@@ -34,6 +35,8 @@ public enum MDRFrameCodec {
     public static let endMarker: UInt8 = 0x3C
     public static let escapeMarker: UInt8 = 0x3D
     public static let escapeMask: UInt8 = 0x10
+    public static let maxPayloadLength = 65_536
+    private static let escapedByteRange: ClosedRange<UInt8> = 0x2C...0x2E
 
     public static let serviceUUIDv2 = "956C7B26-D49A-4BA8-B03F-B17D393CB6E2"
     public static let serviceUUIDv1 = "96CC203E-5068-46AD-B32D-E316F5E069BA"
@@ -65,6 +68,8 @@ public enum MDRFrameCodec {
     public static func decode(_ rawFrame: Data) throws -> MDRFrame {
         let bytes = [UInt8](rawFrame)
         guard bytes.count >= 9 else { throw MDRCodecError.frameTooShort }
+        let maxWireLength = (maxPayloadLength + 7) * 2 + 2
+        guard bytes.count <= maxWireLength else { throw MDRCodecError.frameTooLarge(bytes.count) }
         guard bytes.first == startMarker, bytes.last == endMarker else { throw MDRCodecError.missingDelimiters }
 
         var inner: [UInt8] = []
@@ -75,7 +80,9 @@ public enum MDRFrameCodec {
             let b = bytes[idx]
             if b == escapeMarker {
                 idx += 1
-                guard idx < limit else { throw MDRCodecError.invalidEscapeSequence }
+                guard idx < limit, escapedByteRange.contains(bytes[idx]) else {
+                    throw MDRCodecError.invalidEscapeSequence
+                }
                 inner.append(bytes[idx] + escapeMask)
             } else {
                 inner.append(b)
@@ -93,6 +100,9 @@ public enum MDRFrameCodec {
         guard let dataType = MDRDataType(rawValue: body[0]) else { throw MDRCodecError.invalidDataType(body[0]) }
         let seq = body[1]
         let payloadLength = Int((UInt32(body[2]) << 24) | (UInt32(body[3]) << 16) | (UInt32(body[4]) << 8) | UInt32(body[5]))
+        guard payloadLength <= maxPayloadLength else {
+            throw MDRCodecError.frameTooLarge(payloadLength)
+        }
         let payload = Array(body[6...])
         guard payload.count == payloadLength else {
             throw MDRCodecError.lengthMismatch(expected: payloadLength, actual: payload.count)
@@ -110,7 +120,17 @@ public enum MDRFrameCodec {
         var frames: [Data] = []
         while let startIdx = buffer.firstIndex(of: startMarker) {
             if startIdx > buffer.startIndex { buffer.removeSubrange(buffer.startIndex..<startIdx) }
-            guard let endIdx = buffer[buffer.startIndex...].firstIndex(of: endMarker) else { break }
+            let afterStart = buffer.index(after: buffer.startIndex)
+            guard let endIdx = buffer[afterStart...].firstIndex(of: endMarker) else {
+                if let nestedStart = buffer[afterStart...].lastIndex(of: startMarker) {
+                    buffer.removeSubrange(buffer.startIndex..<nestedStart)
+                }
+                break
+            }
+            if let nestedStart = buffer[afterStart..<endIdx].lastIndex(of: startMarker) {
+                buffer.removeSubrange(buffer.startIndex..<nestedStart)
+                continue
+            }
             frames.append(Data(buffer[buffer.startIndex...endIdx]))
             buffer.removeSubrange(buffer.startIndex...endIdx)
         }

@@ -25,6 +25,20 @@ public enum SonyModelFamily: String, Codable, Sendable {
     case pixelBuds  // Google Pixel Buds Pro 2 / Pro / A-Series / 2a (Fast Pair RFCOMM)
 }
 
+public enum BatterySource: String, Codable, Sendable {
+    case none
+    case iokit
+    case rfcomm
+}
+
+public enum ControlChannelState: Equatable, Sendable {
+    case disconnected
+    case connecting
+    case ready
+    case retrying(attempt: Int)
+    case failed(String)
+}
+
 public struct BatteryState: Equatable, Sendable {
     public var singleLevel: Int?
     public var singleCharging: Bool = false
@@ -39,6 +53,20 @@ public struct BatteryState: Equatable, Sendable {
 
     public var isEmpty: Bool {
         singleLevel == nil && leftLevel == nil && rightLevel == nil
+    }
+
+    public var lowestActiveLevel: Int? {
+        if let single = singleLevel { return single }
+        switch (leftLevel, rightLevel) {
+        case let (l?, r?): return min(l, r)
+        case let (l?, nil): return l
+        case let (nil, r?): return r
+        case (nil, nil): return nil
+        }
+    }
+
+    public var isAnyCharging: Bool {
+        singleCharging || leftCharging || rightCharging
     }
 
     public var compactLabel: String? {
@@ -132,6 +160,10 @@ public struct SonyDevice: Identifiable, Equatable, Sendable {
     public var firmwareVersion: String?
     public var isRinging: Bool
     public var lastUpdated: Date
+    public var batterySource: BatterySource
+    public var controlChannelState: ControlChannelState
+    public var lastControlError: String?
+    public var lowBatteryNotified: Bool
 
     public var isPixelBuds: Bool { modelFamily == .pixelBuds }
 
@@ -142,12 +174,16 @@ public struct SonyDevice: Identifiable, Equatable, Sendable {
         battery: BatteryState = BatteryState(), noiseControlMode: NoiseControlMode = .noiseCanceling,
         ambientLevel: Int = 12, focusOnVoice: Bool = false, volume: Int = 15,
         hasVolumeReading: Bool = false, eqPreset: EQPreset = .off,
-        speakToChatEnabled: Bool = false, speakToChatSensitivity: UInt8 = 0x00,
+        speakToChatEnabled: Bool = false, speakToChatSensitivity: UInt8 = 0x01,
         speakToChatTimeout: UInt8 = 0x01, dseeExtremeEnabled: Bool = true,
         fastPairANCVersion: UInt8 = 0x02, fastPairUIToggles: UInt8 = 0xA8,
         fastPairSettableToggles: UInt8 = 0xA8, leftBudActive: Bool? = nil,
         rightBudActive: Bool? = nil, remainingBatteryMinutes: Int? = nil,
-        firmwareVersion: String? = nil, isRinging: Bool = false, lastUpdated: Date = Date()
+        firmwareVersion: String? = nil, isRinging: Bool = false, lastUpdated: Date = Date(),
+        batterySource: BatterySource = .none,
+        controlChannelState: ControlChannelState = .disconnected,
+        lastControlError: String? = nil,
+        lowBatteryNotified: Bool = false
     ) {
         self.id = id; self.name = name; self.formFactor = formFactor
         self.protocolVersion = protocolVersion; self.modelFamily = modelFamily
@@ -162,6 +198,10 @@ public struct SonyDevice: Identifiable, Equatable, Sendable {
         self.leftBudActive = leftBudActive; self.rightBudActive = rightBudActive
         self.remainingBatteryMinutes = remainingBatteryMinutes; self.firmwareVersion = firmwareVersion
         self.isRinging = isRinging; self.lastUpdated = lastUpdated
+        self.batterySource = batterySource
+        self.controlChannelState = controlChannelState
+        self.lastControlError = lastControlError
+        self.lowBatteryNotified = lowBatteryNotified
     }
 
     public static func classify(deviceName: String) -> (
@@ -169,13 +209,59 @@ public struct SonyDevice: Identifiable, Equatable, Sendable {
         preferredProtocol: MDRProtocolVersion, modelFamily: SonyModelFamily
     ) {
         let upper = deviceName.uppercased()
-        if upper.contains("WH-1000XM6") { return (true, .overEar, .v2, .wh1000xm6) }
-        if upper.contains("WF-1000XM6") { return (true, .earbuds, .v2, .wh1000xm6) }
-        if upper.contains("WH-1000XM5") { return (true, .overEar, .v2, .v2Standard) }
-        if upper.contains("WH-1000XM4") || upper.contains("WH-1000XM3") { return (true, .overEar, .v1, .v1Legacy) }
-        if upper.contains("WF-1000XM5") || upper.contains("WF-1000XM4") { return (true, .earbuds, .v2, .v2Standard) }
-        if upper.contains("WF-1000") { return (true, .earbuds, .v1, .v1Legacy) }
-        if upper.contains("PIXEL BUDS") { return (true, .earbuds, .fastPair, .pixelBuds) }
+
+        // Specific generations first before broader family prefixes.
+        if upper.contains("WH-1000XM6") {
+            return (true, .overEar, .v2, .wh1000xm6)
+        }
+        if upper.contains("WF-1000XM6") {
+            return (true, .earbuds, .v2, .wh1000xm6)
+        }
+
+        // Over-ear V2
+        if upper.contains("WH-1000XM5")
+            || upper.contains("WH-CH720N")
+            || upper.contains("WH-CH520")
+            || upper.contains("ULT WEAR")
+            || upper.contains("WH-ULT900N")
+            || upper.contains("WH-XB910N") {
+            return (true, .overEar, .v2, .v2Standard)
+        }
+
+        // Over-ear V1
+        if upper.contains("WH-1000XM4")
+            || upper.contains("WH-1000XM3")
+            || upper.contains("WH-1000XM2")
+            || upper.contains("MDR-1000X")
+            || upper.contains("WH-XB900N") {
+            return (true, .overEar, .v1, .v1Legacy)
+        }
+
+        // Earbuds V2
+        if upper.contains("WF-1000XM5")
+            || upper.contains("WF-1000XM4")
+            || upper.contains("LINKBUDS S")
+            || upper.contains("LINKBUDS FIT")
+            || upper.contains("LINKBUDS OPEN")
+            || upper.contains("LINKBUDS")
+            || upper.contains("WF-C710N")
+            || upper.contains("WF-C700N")
+            || upper.contains("WF-C510")
+            || upper.contains("WF-C500")
+            || upper.contains("WF-SP800N")
+            || upper.contains("INZONE BUDS") {
+            return (true, .earbuds, .v2, .v2Standard)
+        }
+
+        // Remaining WF-1000 earbuds fall back to V1.
+        if upper.contains("WF-1000") {
+            return (true, .earbuds, .v1, .v1Legacy)
+        }
+
+        if upper.contains("PIXEL BUDS") {
+            return (true, .earbuds, .fastPair, .pixelBuds)
+        }
+
         return (false, .overEar, .v2, .v2Standard)
     }
 }

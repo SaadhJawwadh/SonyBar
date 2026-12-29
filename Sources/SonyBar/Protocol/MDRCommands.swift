@@ -94,6 +94,16 @@ public enum MDRCommands {
         return [CommandID.speakToChatSet.rawValue, 0x0C, sonyFlag]
     }
 
+    public static func coalescingKey(for payload: [UInt8]) -> UInt16? {
+        guard payload.count >= 2, let cmd = CommandID(rawValue: payload[0]) else { return nil }
+        switch cmd {
+        case .ncasmSet, .volumeSet, .eqSet, .dseeSet, .speakToChatSet:
+            return (UInt16(cmd.rawValue) << 8) | UInt16(payload[1])
+        default:
+            return nil
+        }
+    }
+
     public static func parse(payload: [UInt8]) -> ParsedEvent? {
         guard let first = payload.first, let cmd = CommandID(rawValue: first) else { return nil }
         switch cmd {
@@ -110,7 +120,7 @@ public enum MDRCommands {
             default: return nil
             }
         case .ncasmRet, .ncasmNtfy:
-            guard payload.count >= 6 else { return nil }
+            guard payload.count >= 7 else { return nil }
             let subtype = payload[1]
             if subtype == 0x19 && payload.count >= 8 {
                 let enabled = payload[3] != 0, asmOn = payload[4] != 0
@@ -122,7 +132,7 @@ public enum MDRCommands {
                 return .ncasm(mode: !enabled ? .off : (isAmbient ? .ambientSound : .noiseCanceling), ambientLevel: level, focusOnVoice: focusVoice)
             } else if payload.count >= 8 {
                 let effectOn = payload[2] != 0, asmLevel = Int(payload[7]), focusVoice = payload[6] == 0x01
-                if !effectOn { return .ncasm(mode: .off, ambientLevel: max(1, asmLevel), focusOnVoice: focusVoice) }
+                if !effectOn { return .ncasm(mode: .off, ambientLevel: max(1, min(20, asmLevel)), focusOnVoice: focusVoice) }
                 return .ncasm(mode: asmLevel > 0 ? .ambientSound : .noiseCanceling, ambientLevel: max(1, min(20, asmLevel)), focusOnVoice: focusVoice)
             }
             return nil

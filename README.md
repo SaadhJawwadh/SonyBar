@@ -5,33 +5,69 @@
 <h1 align="center">SonyBar for macOS</h1>
 
 <p align="center">
-  <strong>Native Apple Silicon macOS menu bar controller and connection announcer for Sony WH-1000XM6, WF-1000XM6 / WF-1000 series, and Google Pixel Buds.</strong>
+  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.0).</strong>
 </p>
 
 <p align="center">
   <img src="Assets/readme-preview.png" alt="SonyBar macOS Menu Bar Preview" width="840" />
 </p>
 
+## What's New in v1.5.0
+
+- **Built-In OTA Self-Updating**: Checks GitHub Releases using conditional `If-None-Match` ETag caching, enforces a trusted HTTPS host allowlist (including redirects), verifies streaming SHA-256 digests (`digest` or `SHA256SUMS.txt`), validates `CFBundleIdentifier` and `codesign --verify --deep --strict`, and atomically swaps `SonyBar.app` with rollback on failure (falling back to `.pkg`/`.dmg` installers when needed).
+- **Expanded Device Lineup & SDP Auto-Detection**: Supports WH/WF-1000XM6, V2/V1 Sony over-ear & earbud families (LinkBuds, ULT WEAR, WH-CH, WF-C, WF-SP800N, INZONE Buds, XB910N/XB900N, MDR-1000X), and Google Pixel Buds — plus SDP UUID fallback to detect renamed headphones.
+- **Live CoreAudio Sync & 1-Click Audio Routing**: Listens live to macOS default output device, volume, and mute changes, and surfaces a 1-click **Route Audio Here** action whenever a connected headset is not the current output device.
+- **Keyboard Shortcuts**: Optional global Carbon hotkeys (`⌃⌥N`, `⌃⌥S`, `⌃⌥B`) and popover shortcuts (`1`/`2`/`3`, `⌘R`, `⌘,`, `⌘Q`).
+- **Low-Battery Alerts & Menu Bar Styles**: Configurable 10–30% threshold with optional spoken alerts, charging suppression, `+5%` hysteresis reset, and 3 menu bar display styles (`Icon & Battery`, `Icon Only`, `Compact`).
+- **4-Tab Settings, Diagnostics & Reopen-to-Reveal**: Organized into `General`, `Voice`, `Updates`, and `System` tabs with a live reverse-chronological diagnostics viewer, copyable system report, notification authorization status, Login Items approval guidance, and reopen-to-reveal behavior when the status icon is auto-hidden.
+
 ## Highlights
 
-- **Menu-Bar-Only & Auto-Hide**: Lives quietly in the macOS status bar (`LSUIElement`, no Dock icon) and automatically hides itself when no supported headphones are connected, reappearing the moment your headphones connect.
-- **Instant Connection Announcements**: Speaks connection status aloud inside macOS (`NSSpeechSynthesizer`) and displays native macOS notification banners (`UNUserNotificationCenter`) as soon as your headphones connect, including live battery percentage.
-- **Respects Mobile-App & Previous Session Settings**: On connect, SonyBar only reads (`GET`) your headset's live state and preserves existing settings configured in Sony Sound Connect or previous sessions (including Speak-to-Chat sensitivity and timeout).
-- **Zero External Dependencies**: Built 100% with native Apple frameworks (`SwiftUI`, `AppKit`, `IOBluetooth`, `IOKit`, `CoreAudio`, `UserNotifications`, `ServiceManagement`).
+- **Menu-Bar-Only & Auto-Hide**: Runs as an `LSUIElement` agent (no Dock icon), automatically hides its status icon when no supported headphones are connected, and reveals itself immediately on reconnect or app reopen.
+- **Instant Connection & Battery Announcements**: Speaks status aloud (`NSSpeechSynthesizer`, configurable voice, rate, and volume) and delivers native `UNUserNotificationCenter` banners with live battery telemetry and deduplicated update notifications.
+- **Safe, Non-Destructive Defaults**: On-connect noise control defaults to **Keep Headset Setting** (strictly `GET`-only), preserving phone-app and prior-session settings including XM6 Speak-to-Chat sensitivity and timeout. An opt-in on-connect mode preference (`Noise Canceling`, `Ambient Sound`, `Off`) is available in `Settings → General`.
+- **Zero External Dependencies**: Built purely with native Apple frameworks (`SwiftUI`, `AppKit`, `IOBluetooth`, `IOKit`, `CoreAudio`, `AudioToolbox`, `AVFoundation`, `UserNotifications`, `ServiceManagement`, `Carbon`, `CryptoKit`, `Combine`).
 
 ## Supported Devices & Features
 
-| Device Family | Protocol | Battery | Noise Control | Extra Controls |
-| :--- | :--- | :--- | :--- | :--- |
-| **Sony WH-1000XM6** | Sony MDR V2 (`0x19` NCASM) | Single % + Charging | ANC / Ambient (1–20) / Focus on Voice / Off | Headphone Volume (0–30), Speak-to-Chat, DSEE Extreme |
-| **Sony WF-1000XM6** | Sony MDR V2 (`0x19` NCASM) | Left / Right / Case % + Charging | ANC / Ambient (1–20) / Focus on Voice / Off | Headphone Volume (0–30), Speak-to-Chat, DSEE Extreme |
-| **Sony WH-1000XM5 / WF-1000XM5 / XM4** | Sony MDR V2 (`0x17` NCASM) | Single or L / R / Case % | ANC / Ambient (1–20) / Focus on Voice / Off | Headphone Volume, EQ Presets, Speak-to-Chat, DSEE Extreme |
-| **Sony WH-1000XM4 / XM3 / WF-1000XM3** | Sony MDR V1 (`0x10` Battery) | Single or L / R / Case % | ANC / Ambient / Off | EQ Presets, DSEE |
-| **Google Pixel Buds Pro 2 / Pro / A-Series / 2a** | Google Fast Pair RFCOMM + IOKit + CoreAudio | Left / Right / Case % + Active Buds + Time Left | ANC / Transparency / Off | Output Volume (0–100%) + Mute, Find My Pixel Buds (Ring L / R / Both / Stop), Web Settings shortcut |
+| Device Family | Models | Protocol | Battery | Noise Control | Extra Controls |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Sony Flagship (XM6)** | `WH-1000XM6`, `WF-1000XM6` | Sony MDR V2 (`0x19` NCASM) | Single or L / R / Case % + Charging | ANC / Ambient (1–20) / Focus on Voice / Off | Headphone Volume (0–30), Speak-to-Chat, DSEE Extreme |
+| **Sony Over-Ear (V2)** | `WH-1000XM5`, `WH-CH720N`, `WH-CH520`, `ULT WEAR`, `WH-ULT900N`, `WH-XB910N` | Sony MDR V2 (`0x17` NCASM) | Single % + Charging | ANC / Ambient (1–20) / Focus on Voice / Off | Headphone Volume (0–30), EQ Presets, Speak-to-Chat, DSEE Extreme |
+| **Sony Over-Ear (V1)** | `WH-1000XM4`, `WH-1000XM3`, `WH-1000XM2`, `MDR-1000X`, `WH-XB900N` | Sony MDR V1 (`0x10`/`0x11` Battery) | Single % + Charging | ANC / Ambient (1–20) / Off | EQ Presets, DSEE |
+| **Sony Earbuds (V2)** | `WF-1000XM5`, `WF-1000XM4`, `LinkBuds S`, `LinkBuds Fit`, `LinkBuds Open`, `LinkBuds`, `WF-C710N`, `WF-C700N`, `WF-C510`, `WF-C500`, `WF-SP800N`, `INZONE Buds` | Sony MDR V2 (`0x17` NCASM) | Left / Right / Case % + Charging | ANC / Ambient (1–20) / Focus on Voice / Off | Headphone Volume (0–30), EQ Presets, Speak-to-Chat, DSEE Extreme |
+| **Sony Earbuds (V1)** | Remaining `WF-1000` series (e.g. `WF-1000XM3`) | Sony MDR V1 (`0x10`/`0x11` Battery) | Left / Right / Case % + Charging | ANC / Ambient (1–20) / Off | EQ Presets, DSEE |
+| **Google Pixel Buds** | Pixel Buds Pro 2 / Pro / A-Series / 2a | Google Fast Pair RFCOMM + IOKit + CoreAudio | Left / Right / Case % + Active Buds + Time Left | ANC / Transparency / Off | Live Output Volume (0–100%) + Mute, Ring L / R / Both / Stop, Web Settings shortcut |
 
-## Build & Install on Apple Silicon (M1–M4)
+*Renamed headphones are detected automatically via Bluetooth SDP UUID queries (`956C7B26-...`, `96CC203E-...`, and `DF21FE2C-...`).*
 
-Requires **macOS 14+** and **Xcode Command Line Tools** (`xcode-select --install`). Full Xcode is not required.
+## Keyboard Shortcuts
+
+### Global Shortcuts (Optional — enable in `Settings → General`)
+| Shortcut | Action |
+| :--- | :--- |
+| `⌃⌥N` | Cycle Noise Control mode |
+| `⌃⌥S` | Toggle Speak-to-Chat (Sony) / Mute (Pixel Buds) |
+| `⌃⌥B` | Announce Status & Battery |
+
+### Popover Shortcuts
+| Shortcut | Action |
+| :--- | :--- |
+| `1` / `2` / `3` | Switch Noise Control mode (when connected and outside Settings) |
+| `⌘R` | Refresh Bluetooth devices & telemetry |
+| `⌘,` | Toggle Settings |
+| `⌘Q` | Quit SonyBar |
+
+## Settings & Diagnostics
+
+- **General**: Auto-hide menu bar icon, menu bar display style (`Icon & Battery`, `Icon Only`, `Compact`), Launch at Login (with macOS approval guidance), on-connect noise control preference, low-battery alert toggle/threshold (`10–30%`) and spoken alert toggle, and optional global hotkeys.
+- **Voice**: Announcement toggles, live notification authorization status with link to System Settings when denied, English voice selector, speech rate (`0.35–0.65`) and volume (`0.2–1.0`) sliders, and **Test Announcement**.
+- **Updates**: Current version badge, automatic check toggle, beta/pre-release toggle, last check timestamp, **Check for Updates**, **View Releases on GitHub**, and inline update banner (`Update Now`, `Skip`, download progress/cancel, retry).
+- **System**: Live Bluetooth/connection/protocol/hotkey status grid, monospace diagnostics log viewer (`BT`, `PROTO`, `AUDIO`, `OTA`, `KEY`, `SYS`), **Copy Report**, and **Clear**.
+
+## Build, Install & Release
+
+Requires **macOS 14+** and **Xcode Command Line Tools** (`xcode-select --install`). Full Xcode is optional (needed only to run SwiftPM tests locally).
 
 ```bash
 git clone https://github.com/SaadhJawwadh/SonyBar.git
@@ -40,21 +76,30 @@ chmod +x build_dmg.sh install.sh
 ./build_dmg.sh
 ```
 
-- Compiles a Release `arm64` binary, builds `AppIcon.icns`, ad-hoc signs `dist/SonyBar.app`, and packages a macOS installer (`.dmg` or `.pkg`) inside `dist/`.
-- To compile, install to `/Applications`, and launch in one step:
+`./build_dmg.sh` reads the version dynamically from `Resources/Info.plist`, compiles a Release `arm64` binary, builds `AppIcon.icns`, ad-hoc signs `dist/SonyBar.app`, verifies `codesign --verify --deep --strict`, and emits:
+- `dist/SonyBar-<version>-arm64.zip` (OTA update bundle via `ditto`)
+- `dist/SonyBar-<version>-arm64.dmg` (or `.pkg` fallback if `hdiutil` is unavailable)
+- `dist/SHA256SUMS.txt` (SHA-256 digests with basenames only)
+
+To build, install to `/Applications/SonyBar.app`, and launch in one command:
 
 ```bash
 ./install.sh
 ```
 
+### CI & Automated Releases
+`.github/workflows/ci-release.yml` runs on `macos-15`:
+- **`ci`** (`push` to `main`, `v*` tags, `pull_request`): lints `Resources/Info.plist`, runs `bash -n build_dmg.sh install.sh`, executes `swift test`, builds Release `arm64`, runs `./build_dmg.sh`, verifies `SHA256SUMS.txt`, and uploads build artifacts.
+- **`release`** (`v*` tag pushes): confirms the tag matches `CFBundleShortVersionString`, rebuilds release artifacts, and creates/updates the GitHub Release via `gh release` (automatically marking hyphenated tags as `--prerelease`).
+
 ### First-Time macOS Permissions
-1. **Bluetooth**: Click **Allow** when macOS asks for Bluetooth permission (*System Settings → Privacy & Security → Bluetooth*).
-2. **Notifications**: Click **Allow** so macOS shows connection banners alongside spoken announcements.
-3. **Multipoint Note**: Sony headphones allow one active MDR RFCOMM controller at a time. If Sony Sound Connect is actively open on your phone, close it briefly so your Mac can claim the control channel.
+1. **Bluetooth**: Click **Allow** when prompted (*System Settings → Privacy & Security → Bluetooth*).
+2. **Notifications**: Click **Allow** so macOS shows connection, low-battery, and update banners alongside spoken announcements.
+3. **Multipoint Note**: Sony headphones permit one active MDR RFCOMM controller at a time. Close Sony Sound Connect briefly if your phone holds the control channel.
 
 ## Architecture & Protocol Credits
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full module layout and wire-protocol details.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.0 module layout, protocol safety invariants, stability engineering, and OTA security design.
 
 Built upon community reverse-engineering and official open specifications:
 - [andersnsouza/sony-xm6-web](https://github.com/andersnsouza/sony-xm6-web) — WH-1000XM6 V2 RFCOMM opcodes & init handshake
