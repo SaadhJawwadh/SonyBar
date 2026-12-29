@@ -4,14 +4,14 @@ import UserNotifications
 
 public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general = "General"
-    case announcements = "Announcements"
+    case voice = "Voice"
     case updates = "Updates"
-    case diagnostics = "Diagnostics"
+    case system = "System"
 
     public var id: String { rawValue }
 }
 
-/// Native macOS Settings window with system `TabView` tabs and grouped `Form` sections.
+/// Inline 4-tab Settings panel rendered directly inside SonyBar's single menu bar popover.
 public struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var announcements: AnnouncementService
@@ -96,36 +96,28 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        TabView(selection: activeTabBinding) {
-            generalTab
-                .tabItem {
-                    Label("General", systemImage: "gearshape")
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Settings Section", selection: activeTabBinding) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
-                .tag(SettingsTab.general)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
 
-            announcementsTab
-                .tabItem {
-                    Label("Announcements", systemImage: "megaphone")
-                }
-                .tag(SettingsTab.announcements)
-
-            updatesTab
-                .tabItem {
-                    Label("Updates", systemImage: "arrow.down.circle")
-                }
-                .tag(SettingsTab.updates)
-
-            diagnosticsTab
-                .tabItem {
-                    Label("Diagnostics", systemImage: "stethoscope")
-                }
-                .tag(SettingsTab.diagnostics)
+            switch activeTabBinding.wrappedValue {
+            case .general:
+                generalTab
+            case .voice:
+                voiceTab
+            case .updates:
+                updatesTab
+            case .system:
+                systemTab
+            }
         }
-        .frame(
-            width: SonyBarTheme.settingsWindowWidth,
-            height: SonyBarTheme.settingsWindowHeight
-        )
-        .background(SettingsWindowAccessor())
+        .padding(12)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             announcements.refreshNotificationStatus()
             launchAtLogin.refresh()
@@ -139,166 +131,225 @@ public struct SettingsView: View {
     // MARK: - General Tab
 
     private var generalTab: some View {
-        Form {
-            Section("Menu Bar & Startup") {
-                Toggle("Only show menu bar icon when connected", isOn: $settings.hideIconWhenDisconnected)
+        VStack(alignment: .leading, spacing: 10) {
+            SonyBarCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    cardTitle("Menu Bar & Startup")
 
-                Picker("Display Style", selection: $settings.menuBarDisplayStyle) {
-                    ForEach(MenuBarDisplayStyle.allCases) { style in
-                        Text(style.rawValue).tag(style)
-                    }
-                }
+                    Toggle("Only show menu bar icon when connected", isOn: $settings.hideIconWhenDisconnected)
 
-                Toggle(
-                    "Launch SonyBar at login",
-                    isOn: Binding(
-                        get: { launchAtLogin.isEnabled },
-                        set: { launchAtLogin.setEnabled($0) }
-                    )
-                )
-
-                if launchAtLogin.requiresApproval {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(.orange)
-                        Text("Approval required in Login Items.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                    HStack {
+                        Text("Menu Bar Style")
+                            .font(.system(size: 12))
                         Spacer()
-                        Button("Open Login Items…") {
-                            launchAtLogin.openLoginItemsSettings()
+                        Picker("Menu Bar Style", selection: $settings.menuBarDisplayStyle) {
+                            ForEach(MenuBarDisplayStyle.allCases) { style in
+                                Text(style.rawValue).tag(style)
+                            }
                         }
-                        .controlSize(.small)
+                        .labelsHidden()
+                        .frame(width: 145)
                     }
-                }
 
-                if let loginError = launchAtLogin.lastError, !loginError.isEmpty {
-                    Text(loginError)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-            }
-
-            Section("Behavior & Battery") {
-                Picker("On Connect Mode", selection: $settings.onConnectModePreference) {
-                    ForEach(OnConnectModePreference.allCases) { pref in
-                        Text(pref.rawValue).tag(pref)
-                    }
-                }
-
-                Text("Keeping headset setting sends read-only queries on connect so Sony Sound Connect preferences remain untouched.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle("Low-battery alert", isOn: $settings.lowBatteryAlertEnabled)
-
-                LabeledContent("Alert Threshold") {
-                    HStack(spacing: 8) {
-                        Slider(
-                            value: Binding(
-                                get: { Double(settings.lowBatteryThreshold) },
-                                set: { settings.lowBatteryThreshold = Int($0.rounded()) }
-                            ),
-                            in: 10...30,
-                            step: 5
+                    Toggle(
+                        "Launch SonyBar at login",
+                        isOn: Binding(
+                            get: { launchAtLogin.isEnabled },
+                            set: { launchAtLogin.setEnabled($0) }
                         )
-                        .frame(width: 150)
+                    )
 
-                        Text("\(settings.lowBatteryThreshold)%")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(width: 34, alignment: .trailing)
+                    if launchAtLogin.requiresApproval {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            Text("Approval required in Login Items.")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button("Open Login Items") {
+                                launchAtLogin.openLoginItemsSettings()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+
+                    if let loginError = launchAtLogin.lastError, !loginError.isEmpty {
+                        Text(loginError)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .disabled(!settings.lowBatteryAlertEnabled)
-
-                Toggle("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
-                    .disabled(!settings.lowBatteryAlertEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
             }
 
-            Section("Global Shortcuts") {
-                Toggle("Enable global shortcuts", isOn: $settings.globalHotkeysEnabled)
+            SonyBarCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    cardTitle("Behavior & Battery")
 
-                ForEach(HotkeyAction.allCases) { action in
-                    HStack(spacing: 8) {
-                        Image(systemName: action.symbolName)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16)
-                        Text(action.title)
-                            .foregroundStyle(settings.globalHotkeysEnabled ? Color.primary : Color.secondary)
+                    HStack {
+                        Text("On Connect")
+                            .font(.system(size: 12))
                         Spacer()
-                        KeyCapBadge(action.shortcutDisplay)
+                        Picker("On Connect", selection: $settings.onConnectModePreference) {
+                            ForEach(OnConnectModePreference.allCases) { pref in
+                                Text(pref.rawValue).tag(pref)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 170)
                     }
-                    .opacity(settings.globalHotkeysEnabled ? 1.0 : 0.6)
-                }
+                    .help("Keeping headset setting sends read-only queries on connect so Sony Sound Connect preferences remain untouched.")
 
-                if let hotkeyError = hotkeys.lastError, !hotkeyError.isEmpty {
-                    Label(hotkeyError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    Divider()
+
+                    Toggle("Low-Battery Alert", isOn: $settings.lowBatteryAlertEnabled)
+
+                    if settings.lowBatteryAlertEnabled {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("Alert Threshold")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(settings.lowBatteryThreshold)%")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(settings.lowBatteryThreshold) },
+                                    set: { settings.lowBatteryThreshold = Int($0.rounded()) }
+                                ),
+                                in: 10...30,
+                                step: 5
+                            )
+                        }
+
+                        Toggle("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
+                    }
                 }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+            }
+
+            SonyBarCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    cardTitle("Global Shortcuts")
+
+                    Toggle("Enable global hotkeys", isOn: $settings.globalHotkeysEnabled)
+
+                    VStack(spacing: 5) {
+                        ForEach(HotkeyAction.allCases) { action in
+                            HStack(spacing: 7) {
+                                Image(systemName: action.symbolName)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 14, alignment: .center)
+                                    .accessibilityHidden(true)
+                                Text(action.title)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(settings.globalHotkeysEnabled ? Color.primary : Color.secondary)
+                                Spacer(minLength: 4)
+                                KeyCapBadge(action.shortcutDisplay)
+                            }
+                            .opacity(settings.globalHotkeysEnabled ? 1.0 : 0.65)
+                        }
+                    }
+
+                    if let hotkeyError = hotkeys.lastError, !hotkeyError.isEmpty {
+                        Label(hotkeyError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
             }
         }
-        .formStyle(.grouped)
     }
 
-    // MARK: - Announcements Tab
+    // MARK: - Voice Tab
 
-    private var announcementsTab: some View {
-        Form {
-            Section("Triggers") {
+    private var voiceTab: some View {
+        SonyBarCard {
+            VStack(alignment: .leading, spacing: 8) {
+                cardTitle("Connection Announcements")
+
                 Toggle("Announce aloud when connected", isOn: $settings.speakOnConnect)
                 Toggle("Announce aloud when disconnected", isOn: $settings.speakOnDisconnect)
                 Toggle("Include battery level in announcement", isOn: $settings.includeBatteryInAnnouncement)
                 Toggle("Show macOS notification banner", isOn: $settings.showBannerNotification)
 
                 notificationPermissionRow
-            }
 
-            Section("Voice") {
-                Picker("Voice", selection: $settings.speechVoiceIdentifier) {
-                    Text("System Default").tag("")
-                    ForEach(voices) { voice in
-                        Text(voice.displayName).tag(voice.id)
-                    }
-                }
-
-                LabeledContent("Speech Rate") {
-                    HStack(spacing: 8) {
-                        Slider(value: $settings.speechRate, in: 0.35...0.65)
-                            .frame(width: 170)
-                        Text(speechRateLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
-
-                LabeledContent("Speech Volume") {
-                    HStack(spacing: 8) {
-                        Slider(value: $settings.speechVolume, in: 0.2...1.0)
-                            .frame(width: 170)
-                        Text("\(Int((settings.speechVolume * 100).rounded()))%")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
+                Divider()
+                    .padding(.vertical, 2)
 
                 HStack {
+                    Text("Voice")
+                        .font(.system(size: 11.5))
                     Spacer()
-                    Button {
-                        announcements.testAnnouncement(for: bluetooth.selectedDevice)
-                    } label: {
-                        Label("Test Announcement", systemImage: "speaker.wave.2.fill")
+                    Picker("Voice", selection: $settings.speechVoiceIdentifier) {
+                        Text("System Default").tag("")
+                        ForEach(voices) { voice in
+                            Text(voice.displayName).tag(voice.id)
+                        }
                     }
-                    .controlSize(.regular)
+                    .labelsHidden()
+                    .frame(width: 175)
                 }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("Speech Rate")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Text(speechRateLabel)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.speechRate, in: 0.35...0.65)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("Speech Volume")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Text("\(Int((settings.speechVolume * 100).rounded()))%")
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.speechVolume, in: 0.2...1.0)
+                }
+
+                Button {
+                    announcements.testAnnouncement(for: bluetooth.selectedDevice)
+                } label: {
+                    Label("Test Connection Announcement", systemImage: "speaker.wave.2.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
             }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .font(.system(size: 12))
         }
-        .formStyle(.grouped)
         .onAppear {
             announcements.refreshNotificationStatus()
         }
@@ -306,44 +357,42 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var notificationPermissionRow: some View {
-        LabeledContent("System Permission") {
+        HStack(spacing: 6) {
             switch announcements.notificationAuthStatus {
             case .authorized, .provisional, .ephemeral:
-                HStack(spacing: 6) {
-                    StatusDot(color: .green, size: 6.5)
-                    Text("Authorized")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                StatusDot(color: .green, size: 6)
+                Text("Notifications Authorized")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             case .denied:
-                HStack(spacing: 8) {
-                    StatusDot(color: .orange, size: 6.5)
-                    Text("Blocked")
-                        .font(.callout)
-                        .foregroundStyle(.orange)
-                    Button("Open Settings…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                            NSWorkspace.shared.open(url)
-                        }
+                StatusDot(color: .orange, size: 6)
+                Text("Notifications Blocked")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.orange)
+                Spacer(minLength: 4)
+                Button("Open Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                        NSWorkspace.shared.open(url)
                     }
-                    .controlSize(.small)
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             case .notDetermined:
-                HStack(spacing: 6) {
-                    StatusDot(color: .secondary, size: 6.5)
-                    Text("Not Determined")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                StatusDot(color: .secondary, size: 6)
+                Text("Notification Permission Not Determined")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             @unknown default:
-                HStack(spacing: 6) {
-                    StatusDot(color: .secondary, size: 6.5)
-                    Text("Unknown")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                StatusDot(color: .secondary, size: 6)
+                Text("Notification Status Unknown")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
         }
+        .padding(.top, 2)
     }
 
     private var speechRateLabel: String {
@@ -355,59 +404,82 @@ public struct SettingsView: View {
     // MARK: - Updates Tab
 
     private var updatesTab: some View {
-        Form {
-            Section("SonyBar") {
-                LabeledContent("Version") {
-                    Text("\(appVersion) (build \(appBuild))")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            SonyBarCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        cardTitle("Software Updates")
+                        Spacer()
+                        Text("v\(appVersion)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(.quaternary, in: Capsule())
+                        Text("build \(appBuild)")
+                            .font(.system(size: 10))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
 
-                Toggle("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
-                Toggle("Include pre-release updates", isOn: $settings.includePrereleaseUpdates)
+                    Toggle("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
+                    Toggle("Include pre-release updates", isOn: $settings.includePrereleaseUpdates)
 
-                LabeledContent("Last Checked") {
-                    Text(lastCheckedDescription)
-                        .foregroundStyle(.secondary)
-                }
+                    Divider()
 
-                LabeledContent("Status") {
+                    HStack(spacing: 6) {
+                        Text("Last Checked")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(lastCheckedDescription)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
                     HStack(spacing: 6) {
                         updateStatusIndicator
                         Text(updateStatusSummary)
+                            .font(.system(size: 11))
                             .foregroundStyle(updateStatusColor)
-                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
-                }
 
-                HStack(spacing: 8) {
-                    Button("View Releases on GitHub…") {
-                        updater.openReleasePage()
-                    }
-                    Spacer()
-                    Button {
-                        updater.checkForUpdates(userInitiated: true)
-                    } label: {
-                        HStack(spacing: 5) {
-                            if case .checking = updater.state {
-                                ProgressView()
-                                    .controlSize(.mini)
+                    HStack(spacing: 6) {
+                        Button {
+                            updater.checkForUpdates(userInitiated: true)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if case .checking = updater.state {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                                Text("Check for Updates")
                             }
-                            Text("Check for Updates")
+                            .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(updater.state.isUpdateOperationInFlight)
+
+                        Button("GitHub Releases") {
+                            updater.openReleasePage()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(updater.state.isUpdateOperationInFlight)
+                    .padding(.top, 2)
                 }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
             }
 
             if updater.state.shouldShowBanner {
-                Section("Available Update") {
-                    UpdateBannerView(updater: updater, style: .detailed)
-                }
+                UpdateBannerView(updater: updater, style: .detailed)
             }
         }
-        .formStyle(.grouped)
     }
 
     private var lastCheckedDescription: String {
@@ -422,13 +494,13 @@ public struct SettingsView: View {
             ProgressView()
                 .controlSize(.mini)
         case .upToDate, .readyToOpenInstaller:
-            StatusDot(color: .green, size: 6.5)
+            StatusDot(color: .green, size: 6)
         case .available:
-            StatusDot(color: .accentColor, size: 6.5, isPulsing: true)
+            StatusDot(color: .accentColor, size: 6, isPulsing: true)
         case .error:
-            StatusDot(color: .orange, size: 6.5)
+            StatusDot(color: .orange, size: 6)
         case .idle:
-            StatusDot(color: .secondary, size: 6.5)
+            StatusDot(color: .secondary, size: 6)
         }
     }
 
@@ -464,80 +536,120 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Diagnostics Tab
+    // MARK: - System Tab
 
-    private var diagnosticsTab: some View {
+    private var systemTab: some View {
         let connectedCount = bluetooth.devices.filter(\.isConnected).count
 
-        return Form {
-            Section("Live Status") {
-                LabeledContent("Bluetooth") {
-                    HStack(spacing: 6) {
-                        StatusDot(color: bluetooth.isBluetoothPoweredOn ? .green : .red, size: 6.5)
-                        Text(bluetooth.isBluetoothPoweredOn ? "Powered On" : "Turned Off")
+        return VStack(alignment: .leading, spacing: 10) {
+            SonyBarCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    cardTitle("Live Status")
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8)
+                        ],
+                        spacing: 8
+                    ) {
+                        statusTile(
+                            label: "Bluetooth",
+                            value: bluetooth.isBluetoothPoweredOn ? "Powered On" : "Turned Off",
+                            dotColor: bluetooth.isBluetoothPoweredOn ? .green : .red
+                        )
+                        statusTile(
+                            label: "Devices",
+                            value: "\(connectedCount) / \(bluetooth.devices.count) connected",
+                            dotColor: connectedCount > 0 ? .green : .secondary
+                        )
+                        statusTile(
+                            label: "Protocol",
+                            value: activeProtocolSummary,
+                            dotColor: connectedCount > 0 ? .accentColor : .secondary
+                        )
+                        statusTile(
+                            label: "Hotkeys",
+                            value: hotkeys.isActive ? "Active" : "Off",
+                            dotColor: hotkeys.isActive ? .green : .secondary
+                        )
                     }
-                }
-                LabeledContent("Connected Devices") {
-                    Text("\(connectedCount) of \(bluetooth.devices.count) paired")
-                        .monospacedDigit()
-                }
-                LabeledContent("Active Protocol") {
-                    Text(activeProtocolSummary)
-                }
-                LabeledContent("Global Hotkeys") {
-                    Text(hotkeys.isActive ? "Active" : "Off")
-                        .foregroundStyle(hotkeys.isActive ? Color.green : Color.secondary)
                 }
             }
 
-            Section("Event Log (\(diagnostics.entries.count))") {
-                if diagnostics.entries.isEmpty {
-                    Text("No diagnostic events recorded yet.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 88, alignment: .center)
-                } else {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(diagnostics.entries.reversed())) { entry in
-                                diagnosticRow(entry)
-                            }
-                        }
-                        .padding(6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: 150)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.primary.opacity(0.04))
-                    )
-                }
+            SonyBarCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    cardTitle("Diagnostics Log (\(diagnostics.entries.count))")
 
-                HStack(spacing: 8) {
-                    Button {
-                        copyDiagnosticsReport()
-                    } label: {
-                        Label(
-                            didCopyReport ? "Copied!" : "Copy Report",
-                            systemImage: didCopyReport ? "checkmark" : "doc.on.doc"
+                    if diagnostics.entries.isEmpty {
+                        Text("No diagnostic events recorded yet.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            LazyVStack(alignment: .leading, spacing: 5) {
+                                ForEach(Array(diagnostics.entries.reversed())) { entry in
+                                    diagnosticRow(entry)
+                                }
+                            }
+                            .padding(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 150)
+                        .background(
+                            .background.opacity(0.65),
+                            in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
                         )
                     }
-                    .buttonStyle(.borderedProminent)
 
-                    Button("Clear") {
-                        diagnostics.clear()
-                    }
-                    .disabled(diagnostics.entries.isEmpty)
+                    HStack(spacing: 6) {
+                        Button {
+                            copyDiagnosticsReport()
+                        } label: {
+                            Label(
+                                didCopyReport ? "Copied!" : "Copy Report",
+                                systemImage: didCopyReport ? "checkmark" : "doc.on.doc"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
 
-                    Spacer()
-
-                    Button("GitHub Releases…") {
-                        updater.openReleasePage()
+                        Button("Clear") {
+                            diagnostics.clear()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(diagnostics.entries.isEmpty)
                     }
                 }
             }
         }
-        .formStyle(.grouped)
+    }
+
+    private func statusTile(label: String, value: String, dotColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                StatusDot(color: dotColor, size: 5.5)
+                Text(label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            .background.opacity(0.65),
+            in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous)
+        )
     }
 
     private var activeProtocolSummary: String {
@@ -561,26 +673,33 @@ public struct SettingsView: View {
             }
         }()
 
-        return HStack(alignment: .top, spacing: 6) {
+        return HStack(alignment: .top, spacing: 5) {
             Text(Self.logTimeFormatter.string(from: entry.timestamp))
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
 
             Text(entry.category.rawValue)
-                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(tint)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .padding(.horizontal, 3.5)
+                .padding(.vertical, 0.5)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
 
             Text(entry.message)
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(entry.level == .info ? Color.primary : tint)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func cardTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func copyDiagnosticsReport() {

@@ -5,7 +5,6 @@ import Combine
 @MainActor
 private final class AppCoordinator: ObservableObject {
     @Published var forceRevealMenuBar: Bool = false
-    @Published var selectedSettingsTab: SettingsTab = .general
     private var cancellables: Set<AnyCancellable> = []
 
     func bind(
@@ -171,11 +170,13 @@ struct SonyBarApp: App {
         MenuBarExtra(isInserted: menuBarIsVisible) {
             MenuBarPopoverView(
                 bluetooth: bluetooth,
+                settings: settings,
+                announcements: announcements,
+                launchAtLogin: launchAtLogin,
                 systemAudio: systemAudio,
                 updater: updater,
-                onOpenSettings: { tab in
-                    coordinator.selectedSettingsTab = tab
-                }
+                diagnostics: diagnostics,
+                hotkeys: hotkeys
             )
             .frame(width: SonyBarTheme.popoverWidth)
             .fixedSize(horizontal: false, vertical: true)
@@ -183,21 +184,6 @@ struct SonyBarApp: App {
             MenuBarStatusLabel(bluetooth: bluetooth, settings: settings)
         }
         .menuBarExtraStyle(.window)
-
-        Window("SonyBar Settings", id: "settings") {
-            SettingsView(
-                settings: settings,
-                announcements: announcements,
-                launchAtLogin: launchAtLogin,
-                updater: updater,
-                diagnostics: diagnostics,
-                bluetooth: bluetooth,
-                hotkeys: hotkeys,
-                selectedTab: $coordinator.selectedSettingsTab
-            )
-        }
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
     }
 }
 

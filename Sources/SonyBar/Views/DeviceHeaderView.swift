@@ -30,147 +30,113 @@ public struct DeviceHeaderView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if devices.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(devices) { item in
-                            DeviceSwitcherPill(
-                                device: item,
-                                isSelected: item.id == selectedDevice.id,
-                                action: { onSelect(item.id) }
-                            )
+        SonyBarCard {
+            VStack(alignment: .leading, spacing: 10) {
+                if devices.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(devices) { item in
+                                DeviceSwitcherPill(
+                                    device: item,
+                                    isSelected: item.id == selectedDevice.id,
+                                    action: { onSelect(item.id) }
+                                )
+                            }
                         }
                     }
-                    .padding(.horizontal, SonyBarTheme.horizontalPadding)
+                    .frame(height: 26)
+                }
+
+                heroRow
+
+                if selectedDevice.isConnected && effectiveChannelState != .ready {
+                    controlLinkRow
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                }
+
+                if selectedDevice.isConnected && !isCurrentAudioOutput {
+                    routeAudioRow
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                }
+
+                if selectedDevice.isConnected {
+                    BatteryStatusRow(
+                        battery: selectedDevice.battery,
+                        formFactor: selectedDevice.formFactor,
+                        isPixelBuds: selectedDevice.isPixelBuds,
+                        leftBudActive: selectedDevice.leftBudActive,
+                        rightBudActive: selectedDevice.rightBudActive,
+                        batterySource: selectedDevice.batterySource
+                    )
+
+                    if let bottomNote = telemetryLine {
+                        HStack(spacing: 6) {
+                            Text(bottomNote)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if selectedDevice.batterySource == .iokit && !selectedDevice.battery.isEmpty {
+                                Text("macOS")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(.tertiary)
+                                    .help("Battery level read from macOS system report")
+                            }
+                        }
+                    } else if selectedDevice.batterySource == .iokit && !selectedDevice.battery.isEmpty {
+                        HStack {
+                            Spacer()
+                            Text("macOS")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                                .help("Battery level read from macOS system report")
+                        }
+                    }
                 }
             }
-
-            heroRow
-                .padding(.horizontal, SonyBarTheme.horizontalPadding)
-
-            if selectedDevice.isConnected && effectiveChannelState != .ready {
-                controlLinkRow
-                    .padding(.horizontal, SonyBarTheme.horizontalPadding)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
-
-            if selectedDevice.isConnected {
-                batteryStrip
-                    .padding(.horizontal, SonyBarTheme.horizontalPadding)
-            }
-
-            if selectedDevice.isConnected && !isCurrentAudioOutput {
-                ControlCenterMenuRow(
-                    "Set as Audio Output",
-                    systemImage: "speaker.wave.2.fill",
-                    trailingSystemImage: "chevron.right",
-                    leadingTint: .accentColor,
-                    action: onRouteAudioHere
-                )
-                .padding(.horizontal, 6)
-                .accessibilityHint("Sets \(selectedDevice.name) as the macOS audio output device")
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
+            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: effectiveChannelState)
+            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: isCurrentAudioOutput)
         }
-        .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: effectiveChannelState)
-        .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: isCurrentAudioOutput)
     }
 
     // MARK: - Hero Row
 
     private var heroRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            ControlCenterCircleIcon(
-                systemName: selectedDevice.formFactor.sfSymbolName,
-                isActive: selectedDevice.isConnected,
-                size: 34
-            )
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selectedDevice.isConnected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
+                    .frame(width: 42, height: 42)
+                Image(systemName: selectedDevice.formFactor.sfSymbolName)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(selectedDevice.isConnected ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+            }
 
-            VStack(alignment: .leading, spacing: 1.5) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(selectedDevice.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.primary)
+                    .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
 
-                statusLine
-            }
-
-            Spacer(minLength: 6)
-
-            if selectedDevice.isConnected {
-                DisconnectPillButton(action: onConnectToggle)
-            } else {
-                Button("Connect", action: onConnectToggle)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-    }
-
-    private var statusLine: some View {
-        HStack(spacing: 5) {
-            if !selectedDevice.isConnected {
-                Text("Not Connected")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else {
-                switch effectiveChannelState {
-                case .ready:
-                    Text(readySubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                case .connecting:
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 10, height: 10)
-                    Text("Syncing…")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                case .retrying(let attempt):
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 10, height: 10)
-                    Text("Retrying (\(attempt))…")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                case .failed:
-                    StatusDot(color: .orange, size: 6)
-                    Text("Control link unavailable")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                case .disconnected:
-                    StatusDot(color: .yellow, size: 6, isPulsing: true)
-                    Text(selectedDevice.isPixelBuds ? "Syncing Fast Pair…" : "Syncing…")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    StatusDot(color: statusDotColor, size: 7, isPulsing: isStatusPulsing)
+                    Text(statusSubtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(statusTextColor)
                         .lineLimit(1)
                 }
+                .help(protocolTooltip)
             }
+
+            Spacer(minLength: 4)
+
+            Button(selectedDevice.isConnected ? "Disconnect" : "Connect", action: onConnectToggle)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
-        .help(protocolTooltip)
     }
 
-    private var readySubtitle: String {
-        if let fw = selectedDevice.firmwareVersion, !fw.isEmpty {
-            return "Connected · FW \(fw)"
-        }
-        return "Connected"
-    }
-
-    private var protocolTooltip: String {
-        if let fw = selectedDevice.firmwareVersion, !fw.isEmpty {
-            return "\(selectedDevice.protocolVersion.rawValue) · Firmware \(fw)"
-        }
-        return selectedDevice.protocolVersion.rawValue
-    }
-
-    // MARK: - Control Link Warning Row
+    // MARK: - Control Link & Routing Rows
 
     private var controlLinkRow: some View {
         let isFailed: Bool = {
@@ -181,192 +147,43 @@ public struct DeviceHeaderView: View {
         return HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10.5))
-                .foregroundStyle(isFailed ? Color.orange : Color.secondary)
+                .foregroundStyle(.orange)
                 .accessibilityHidden(true)
-
             Text(controlLinkMessage)
                 .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isFailed ? Color.orange : Color.secondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-
             Spacer(minLength: 4)
-
-            Button("Retry", action: onRetryControl)
+            Button("Retry Link", action: onRetryControl)
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
         }
     }
 
-    // MARK: - Borderless Battery Strip
-
-    private var batteryStrip: some View {
-        let showIOKitHint = selectedDevice.batterySource == .iokit && !selectedDevice.battery.isEmpty
-        let telemetry = selectedDevice.isPixelBuds ? pixelTelemetryLine : nil
-
-        return VStack(alignment: .leading, spacing: 5) {
-            if isEarbudsLayout {
-                HStack(spacing: 0) {
-                    earbudColumn(
-                        label: "L",
-                        level: selectedDevice.battery.leftLevel,
-                        charging: selectedDevice.battery.leftCharging,
-                        emptyText: "—",
-                        isActive: selectedDevice.isPixelBuds ? selectedDevice.leftBudActive : nil
-                    )
-                    .padding(.trailing, 10)
-
-                    verticalHairline
-
-                    earbudColumn(
-                        label: "R",
-                        level: selectedDevice.battery.rightLevel,
-                        charging: selectedDevice.battery.rightCharging,
-                        emptyText: "—",
-                        isActive: selectedDevice.isPixelBuds ? selectedDevice.rightBudActive : nil
-                    )
-                    .padding(.horizontal, 10)
-
-                    verticalHairline
-
-                    earbudColumn(
-                        label: "Case",
-                        level: selectedDevice.battery.caseLevel,
-                        charging: selectedDevice.battery.caseCharging,
-                        emptyText: selectedDevice.isPixelBuds ? "Closed" : "—",
-                        isActive: nil
-                    )
-                    .padding(.leading, 10)
-                }
-                .help(showIOKitHint ? "Battery reported via macOS" : "")
-            } else {
-                singleBatteryRow
-                    .help(showIOKitHint ? "Battery reported via macOS" : "")
-            }
-
-            if telemetry != nil || showIOKitHint {
-                HStack(spacing: 6) {
-                    if let telemetry {
-                        Text(telemetry)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if showIOKitHint {
-                        Text("macOS")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                            .help("Battery level read from macOS system report")
-                    }
-                }
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private var singleBatteryRow: some View {
-        let level = selectedDevice.battery.singleLevel
-        let charging = selectedDevice.battery.singleCharging
-        let tint = BatteryVisuals.tintColor(level: level)
-
-        return HStack(spacing: 8) {
-            Image(systemName: BatteryVisuals.symbolName(level: level, charging: charging))
-                .font(.system(size: 13))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(level != nil ? tint : Color.secondary)
-                .frame(width: 20, alignment: .leading)
+    private var routeAudioRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "speaker.wave.2")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-
-            SlimBatteryBar(level: level)
-
-            if let level {
-                Text("\(min(max(level, 0), 100))%")
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(tint)
-                    .frame(minWidth: 34, alignment: .trailing)
-            } else {
-                Text("Syncing…")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-            }
+            Text("Not current Mac output")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Route Here", action: onRouteAudioHere)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
         }
-        .frame(minHeight: 18)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Battery")
-        .accessibilityValue(batteryAccessibilityValue(level: level, charging: charging, emptyText: "syncing", isActive: nil))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Sets \(selectedDevice.name) as the macOS audio output device")
     }
 
-    private func earbudColumn(
-        label: String,
-        level: Int?,
-        charging: Bool,
-        emptyText: String,
-        isActive: Bool?
-    ) -> some View {
-        let tint = BatteryVisuals.tintColor(level: level)
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 3) {
-                if let isActive {
-                    Circle()
-                        .fill(isActive ? Color.green : Color.secondary.opacity(0.35))
-                        .frame(width: 4.5, height: 4.5)
-                        .accessibilityHidden(true)
-                }
-
-                Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 2)
-
-                if charging {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.yellow)
-                        .accessibilityHidden(true)
-                }
-
-                if let level {
-                    Text("\(min(max(level, 0), 100))%")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(tint)
-                        .lineLimit(1)
-                } else {
-                    Text(emptyText)
-                        .font(.system(size: 10, weight: .regular))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-
-            SlimBatteryBar(level: level)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
-        .accessibilityValue(batteryAccessibilityValue(level: level, charging: charging, emptyText: emptyText, isActive: isActive))
-    }
-
-    private var verticalHairline: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(width: 1, height: 24)
-            .accessibilityHidden(true)
-    }
-
-    // MARK: - Helpers
-
-    private var isEarbudsLayout: Bool {
-        selectedDevice.formFactor == .earbuds &&
-            (selectedDevice.battery.leftLevel != nil ||
-                selectedDevice.battery.rightLevel != nil ||
-                selectedDevice.battery.singleLevel == nil)
-    }
+    // MARK: - Derived State
 
     private var effectiveChannelState: ControlChannelState {
         guard selectedDevice.isConnected else { return .disconnected }
@@ -380,21 +197,74 @@ public struct DeviceHeaderView: View {
         }
     }
 
+    private var isStatusPulsing: Bool {
+        guard selectedDevice.isConnected else { return false }
+        switch effectiveChannelState {
+        case .connecting, .retrying, .disconnected:
+            return true
+        case .ready, .failed:
+            return false
+        }
+    }
+
+    private var statusDotColor: Color {
+        guard selectedDevice.isConnected else { return .orange }
+        switch effectiveChannelState {
+        case .ready:
+            return .green
+        case .failed:
+            return .orange
+        case .connecting, .retrying, .disconnected:
+            return .yellow
+        }
+    }
+
+    private var statusTextColor: Color {
+        if case .failed = effectiveChannelState, selectedDevice.isConnected {
+            return .orange
+        }
+        return .secondary
+    }
+
+    private var statusSubtitle: String {
+        guard selectedDevice.isConnected else { return "Disconnected" }
+        switch effectiveChannelState {
+        case .ready:
+            return "Connected • \(selectedDevice.protocolVersion.rawValue) Ready"
+        case .connecting:
+            return "Connected • Syncing…"
+        case .retrying(let attempt):
+            return "Retrying (\(attempt))…"
+        case .failed:
+            return "Control link failed"
+        case .disconnected:
+            return "Connected • Opening \(selectedDevice.protocolVersion.rawValue)"
+        }
+    }
+
+    private var protocolTooltip: String {
+        if let fw = selectedDevice.firmwareVersion, !fw.isEmpty {
+            return "\(selectedDevice.protocolVersion.rawValue) • Firmware \(fw)"
+        }
+        return selectedDevice.protocolVersion.rawValue
+    }
+
     private var controlLinkMessage: String {
         switch effectiveChannelState {
         case .failed(let reason):
             let detail = selectedDevice.lastControlError ?? reason
             return detail.isEmpty ? "Unable to open control channel." : detail
         case .connecting:
-            return selectedDevice.isPixelBuds ? "Opening Fast Pair channel…" : "Opening control channel…"
+            return selectedDevice.isPixelBuds ? "Fast Pair link syncing…" : "Control channel syncing…"
         case .retrying(let attempt):
             return "Retrying control link (attempt \(attempt))…"
         case .disconnected, .ready:
-            return selectedDevice.isPixelBuds ? "Waiting for Fast Pair link…" : "Waiting for control link…"
+            return selectedDevice.isPixelBuds ? "Fast Pair link syncing…" : "Control channel syncing…"
         }
     }
 
-    private var pixelTelemetryLine: String? {
+    private var telemetryLine: String? {
+        guard selectedDevice.isPixelBuds else { return nil }
         var parts: [String] = []
         if let left = selectedDevice.leftBudActive, let right = selectedDevice.rightBudActive {
             switch (left, right) {
@@ -409,53 +279,14 @@ public struct DeviceHeaderView: View {
             let rem = mins % 60
             parts.append(hrs > 0 ? "~\(hrs)h \(rem)m left" : "~\(rem)m left")
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private func batteryAccessibilityValue(
-        level: Int?,
-        charging: Bool,
-        emptyText: String,
-        isActive: Bool?
-    ) -> String {
-        var parts: [String] = []
-        if let level {
-            parts.append("\(min(max(level, 0), 100)) percent")
-        } else {
-            parts.append(emptyText == "—" ? "unavailable" : emptyText)
+        if let fw = selectedDevice.firmwareVersion, !fw.isEmpty {
+            parts.append("FW \(fw)")
         }
-        if charging { parts.append("charging") }
-        if let isActive { parts.append(isActive ? "active" : "inactive") }
-        return parts.joined(separator: ", ")
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
 }
 
 // MARK: - Subviews
-
-private struct DisconnectPillButton: View {
-    let action: () -> Void
-
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button("Disconnect", action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(isHovered ? Color.primary : Color.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.11) : Color.primary.opacity(0.06))
-            )
-            .contentShape(Capsule())
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
-            .onHover { hovering in
-                isHovered = hovering
-            }
-    }
-}
 
 private struct DeviceSwitcherPill: View {
     let device: SonyDevice
@@ -485,24 +316,22 @@ private struct DeviceSwitcherPill: View {
 
     private var fillColor: Color {
         if isSelected {
-            return isHovered ? Color.accentColor.opacity(0.20) : Color.accentColor.opacity(0.15)
+            return isHovered ? Color.accentColor.opacity(0.24) : Color.accentColor.opacity(0.18)
         }
-        return isHovered ? Color.primary.opacity(0.09) : Color.primary.opacity(0.045)
+        return isHovered ? Color.secondary.opacity(0.18) : Color.secondary.opacity(0.12)
     }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                StatusDot(color: dotColor, size: 5.5, isPulsing: isPulsing)
-
+                StatusDot(color: dotColor, size: 6, isPulsing: isPulsing)
                 Text(device.name)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                     .lineLimit(1)
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(fillColor, in: Capsule(style: .continuous))
+            .padding(.vertical, 5)
+            .background(fillColor, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -514,5 +343,160 @@ private struct DeviceSwitcherPill: View {
         .accessibilityLabel(device.name)
         .accessibilityValue(device.isConnected ? "connected" : "disconnected")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+private struct BatteryStatusRow: View {
+    let battery: BatteryState
+    let formFactor: SonyDeviceFormFactor
+    let isPixelBuds: Bool
+    let leftBudActive: Bool?
+    let rightBudActive: Bool?
+    let batterySource: BatterySource
+
+    private var isEarbudsLayout: Bool {
+        formFactor == .earbuds &&
+            (battery.leftLevel != nil || battery.rightLevel != nil || battery.singleLevel == nil)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if isEarbudsLayout {
+                BatteryPill(
+                    label: "L",
+                    level: battery.leftLevel,
+                    charging: battery.leftCharging,
+                    emptyText: "—",
+                    isActive: isPixelBuds ? leftBudActive : nil,
+                    fullWidth: true
+                )
+                BatteryPill(
+                    label: "R",
+                    level: battery.rightLevel,
+                    charging: battery.rightCharging,
+                    emptyText: "—",
+                    isActive: isPixelBuds ? rightBudActive : nil,
+                    fullWidth: true
+                )
+                BatteryPill(
+                    label: "Case",
+                    level: battery.caseLevel,
+                    charging: battery.caseCharging,
+                    emptyText: isPixelBuds ? "Closed" : "—",
+                    isActive: nil,
+                    fullWidth: true
+                )
+            } else {
+                BatteryPill(
+                    label: "Battery",
+                    level: battery.singleLevel,
+                    charging: battery.singleCharging,
+                    emptyText: "Syncing…",
+                    isActive: nil,
+                    fullWidth: true
+                )
+            }
+        }
+        .help(batterySource == .iokit && !battery.isEmpty ? "Battery reported via macOS" : "")
+    }
+}
+
+private struct BatteryPill: View {
+    let label: String
+    let level: Int?
+    let charging: Bool
+    var emptyText: String = "—"
+    var isActive: Bool? = nil
+    var fullWidth: Bool = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var clampedLevel: Int? {
+        guard let level else { return nil }
+        return min(max(level, 0), 100)
+    }
+
+    private var tintColor: Color {
+        BatteryVisuals.tintColor(level: clampedLevel)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                if let isActive {
+                    Circle()
+                        .fill(isActive ? Color.green : Color.secondary.opacity(0.35))
+                        .frame(width: 4.5, height: 4.5)
+                        .accessibilityHidden(true)
+                }
+
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 3)
+
+                if let clampedLevel {
+                    if charging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.yellow)
+                            .accessibilityHidden(true)
+                    }
+                    Text("\(clampedLevel)%")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tintColor)
+                        .lineLimit(1)
+                } else {
+                    Text(emptyText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let fillWidth: CGFloat = {
+                    guard let value = clampedLevel, value > 0, width > 0 else { return 0 }
+                    return min(width, max(3, width * CGFloat(value) / 100.0))
+                }()
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                    if fillWidth > 0 {
+                        Capsule(style: .continuous)
+                            .fill(tintColor)
+                            .frame(width: fillWidth)
+                    }
+                }
+            }
+            .frame(height: 2.5)
+            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: clampedLevel)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 9)
+        .padding(.top, 6)
+        .padding(.bottom, 5)
+        .frame(maxWidth: fullWidth ? .infinity : nil)
+        .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: SonyBarTheme.innerCornerRadius, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(accessibilityValue)
+    }
+
+    private var accessibilityValue: String {
+        var parts: [String] = []
+        if let clampedLevel {
+            parts.append("\(clampedLevel) percent")
+        } else {
+            parts.append(emptyText == "—" ? "unavailable" : emptyText)
+        }
+        if charging { parts.append("charging") }
+        if let isActive { parts.append(isActive ? "active" : "inactive") }
+        return parts.joined(separator: ", ")
     }
 }

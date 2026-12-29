@@ -5,18 +5,18 @@
 <h1 align="center">SonyBar for macOS</h1>
 
 <p align="center">
-  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.1).</strong>
+  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.2).</strong>
 </p>
 
 <p align="center">
   <img src="Assets/readme-preview.png" alt="SonyBar macOS Menu Bar Preview" width="840" />
 </p>
 
-## What's New in v1.5.1
+## What's New in v1.5.2
 
-- **Native macOS Control Center Popover**: Redesigned into a borderless `308pt` Control Center surface with subtle hairline dividers, a circular device badge, slim battery bar strip, unified translucent noise control track, compact volume row, aligned mini switches, and a native footer menu (`Announce Status`, `Refresh Devices`, `Settings…`, `Quit SonyBar`).
-- **Dedicated Native Settings Window**: Moved Settings out of the popover into a dedicated `500×430` `SonyBar Settings` macOS window using system `TabView` tabs (`General`, `Announcements`, `Updates`, `Diagnostics`) and `.formStyle(.grouped)`.
-- **Cleaner Menu Bar Status Item**: Streamlined the menu bar template icon and battery readout for crisp native macOS alignment.
+- **Restored v1.4 Menu-Bar-Only Single Popover**: Removed the separate Settings window and returned to SonyBar's lightweight `344pt` single-popover layout with top refresh/settings controls, soft rounded cards, footer status bar, and inline 4-tab Settings (`General`, `Voice`, `Updates`, `System`).
+- **Refined Visual Polish on Top of v1.4**: Added crisp `0.5pt` hairline card borders, smooth hover/press feedback, reduced-motion support, compact `2.5pt` battery progress bars inside `BatteryPill` cards, Pixel Buds active-bud/ringing dots, and soft-tinted OTA update banners.
+- **Improved Everyday Controls**: Kept all v1.5 features inside the popover including drag-safe Ambient Sound & Headphone Volume sliders, live `ControlChannelState` retry, 1-click **Route Here** audio output switching, `Esc` to close inline Settings, and a clean menu bar icon & battery readout.
 
 ## What's New in v1.5.0
 
@@ -61,15 +61,16 @@
 | :--- | :--- |
 | `1` / `2` / `3` | Switch Noise Control mode (when connected and outside Settings) |
 | `⌘R` | Refresh Bluetooth devices & telemetry |
-| `⌘,` | Open Settings |
+| `⌘,` | Toggle Settings |
+| `Esc` | Close inline Settings |
 | `⌘Q` | Quit SonyBar |
 
 ## Settings & Diagnostics
 
 - **General**: Auto-hide menu bar icon, menu bar display style (`Icon & Battery`, `Icon Only`, `Compact`), Launch at Login (with macOS approval guidance), on-connect noise control preference, low-battery alert toggle/threshold (`10–30%`) and spoken alert toggle, and optional global hotkeys.
-- **Announcements**: Announcement toggles, live notification authorization status with link to System Settings when denied, English voice selector, speech rate (`0.35–0.65`) and volume (`0.2–1.0`) sliders, and **Test Announcement**.
-- **Updates**: Current version badge, automatic check toggle, beta/pre-release toggle, last check timestamp, **Check for Updates**, **View Releases on GitHub**, and inline update banner (`Update Now`, `Skip`, download progress/cancel, retry).
-- **Diagnostics**: Live Bluetooth/connection/protocol/hotkey status grid, monospace diagnostics log viewer (`BT`, `PROTO`, `AUDIO`, `OTA`, `KEY`, `SYS`), **Copy Report**, and **Clear**.
+- **Voice**: Announcement toggles, live notification authorization status with link to System Settings when denied, English voice selector, speech rate (`0.35–0.65`) and volume (`0.2–1.0`) sliders, and **Test Connection Announcement**.
+- **Updates**: Current version badge, automatic check toggle, beta/pre-release toggle, last check timestamp, **Check for Updates**, **GitHub Releases**, and inline update banner (`Update Now`, `Skip`, download progress/cancel, retry).
+- **System**: Live Bluetooth/connection/protocol/hotkey status grid, monospace diagnostics log viewer (`BT`, `PROTO`, `AUDIO`, `OTA`, `KEY`, `SYS`), **Copy Report**, and **Clear**.
 
 ## Build, Install & Release
 
@@ -105,7 +106,7 @@ To build, install to `/Applications/SonyBar.app`, and launch in one command:
 
 ## Architecture & Protocol Credits
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.1 module layout, protocol safety invariants, stability engineering, and OTA security design.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.2 module layout, protocol safety invariants, stability engineering, and OTA security design.
 
 Built upon community reverse-engineering and official open specifications:
 - [andersnsouza/sony-xm6-web](https://github.com/andersnsouza/sony-xm6-web) — WH-1000XM6 V2 RFCOMM opcodes & init handshake

@@ -1,4 +1,4 @@
-# SonyBar v1.5.1 — Architecture & Protocol Specification
+# SonyBar v1.5.2 — Architecture & Protocol Specification
 
 ## 1. System Overview
 
@@ -12,11 +12,11 @@ It runs as an `LSUIElement` agent (no Dock icon), automatically hides its menu b
 SonyBar/
 ├── .github/workflows/ci-release.yml       # macos-15 CI (lint, test, build, package) & v* GitHub Release
 ├── Package.swift                          # SwiftPM manifest (macOS 14+, Swift 5.9+, zero external deps)
-├── Resources/Info.plist                   # Bundle ID com.sonybar.macos.app, v1.5.1 (build 10)
+├── Resources/Info.plist                   # Bundle ID com.sonybar.macos.app, v1.5.2 (build 11)
 ├── build_dmg.sh                           # Dynamic-version build, codesign, .zip, .dmg/.pkg, SHA256SUMS.txt
 ├── install.sh                             # Wrapper invoking build_dmg.sh --install
 ├── Sources/SonyBar/
-│   ├── SonyBarApp.swift                   # App entry, MenuBarExtra, Settings Window scene, AppCoordinator, MenuBarStatusLabel
+│   ├── SonyBarApp.swift                   # App entry, single MenuBarExtra scene (no separate windows), AppCoordinator, MenuBarStatusLabel
 │   ├── Models/
 │   │   ├── AppSettings.swift              # Persisted UserDefaults settings, MenuBarDisplayStyle, OnConnectModePreference
 │   │   ├── SemanticVersion.swift          # Pure Foundation SemVer 2.0.0 parser & overflow-safe ordering
@@ -35,13 +35,13 @@ SonyBar/
 │   │   ├── SystemAudioService.swift       # Live CoreAudio volume/mute/output listeners & routeOutput()
 │   │   └── UpdateService.swift            # GitHub Releases OTA updater (ETag, SHA-256, codesign, atomic swap)
 │   └── Views/
-│       ├── Components/DesignSystem.swift  # Control Center primitives, slim battery bar, button styles, SettingsWindowAccessor
-│       ├── DeviceHeaderView.swift         # Circular badge, switcher pills, slim battery strip, channel retry, audio route row
-│       ├── MenuBarPopoverView.swift       # Borderless 308pt Control Center popover, footer menu, popover shortcuts
-│       ├── NoiseControlView.swift         # Unified segmented mode track, ambient presets, drag-safe slider & Voice Focus
-│       ├── QuickTogglesView.swift         # Control Center volume row, mini switches, EQ picker, Pixel Buds ring bar
-│       ├── SettingsView.swift             # Native 500×430 Settings window (General, Announcements, Updates, Diagnostics)
-│       └── UpdateBannerView.swift         # Adaptive OTA banner (.compact popover strip / .detailed Settings disclosure)
+│       ├── Components/DesignSystem.swift  # SonyBarTheme (344pt), SonyBarCard, HoverTileButtonStyle, HoverIconButtonStyle, StatusDot
+│       ├── DeviceHeaderView.swift         # v1.4 card header, switcher pills, BatteryPill w/ fill bar, retry & Route Here row
+│       ├── MenuBarPopoverView.swift       # 344pt single-popover chrome, inline Settings toggle, footer bar, popover shortcuts
+│       ├── NoiseControlView.swift         # v1.4 rounded mode tiles, drag-safe Ambient Sound slider & Voice Focus
+│       ├── QuickTogglesView.swift         # v1.4 Sony/Pixel Buds card, Announce on Connect, Announce Status Now
+│       ├── SettingsView.swift             # Inline 4-tab Settings (General, Voice, Updates, System) & diagnostics viewer
+│       └── UpdateBannerView.swift         # Soft-tinted OTA banner card (.compact popover / .detailed Settings disclosure)
 └── Tests/SonyBarTests/
     ├── MDRFrameCodecTests.swift           # Codec escape/overflow/resync, coalescingKey, XM6/V2/V1 safety
     ├── DeviceAndProtocolTests.swift       # Sony & Pixel Buds classification, BatteryState, defaults, Fast Pair vectors
