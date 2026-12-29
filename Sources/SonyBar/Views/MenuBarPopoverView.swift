@@ -217,8 +217,8 @@ public struct MenuBarPopoverView: View {
             .help("Quit SonyBar (⌘Q)")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 11)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
     }
 
     // MARK: - Keyboard Shortcuts

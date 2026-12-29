@@ -15,6 +15,10 @@ public final class PopoverNavigationState: ObservableObject {
 final class SonyBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 private struct PopoverHeightPreferenceKey: PreferenceKey {
@@ -69,7 +73,7 @@ private struct PopoverRootContainer<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: SonyBarTheme.popoverCornerRadius, style: .continuous)
 
         content
-            .frame(width: SonyBarTheme.popoverWidth)
+            .frame(width: SonyBarTheme.popoverWidth, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
             .background {
                 GeometryReader { proxy in
@@ -80,6 +84,7 @@ private struct PopoverRootContainer<Content: View>: View {
             .onPreferenceChange(PopoverHeightPreferenceKey.self) { height in
                 onHeightChange(height)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
             .clipShape(shape)
             .overlay {
                 shape
@@ -202,13 +207,15 @@ final class StatusBarPopoverController: NSObject {
         panel.isMovableByWindowBackground = false
         panel.animationBehavior = .none
 
-        let containerView = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
+        let initialBounds = NSRect(x: 0, y: 0, width: SonyBarTheme.popoverWidth, height: 320)
+
+        let containerView = NSView(frame: initialBounds)
         containerView.wantsLayer = true
         containerView.layer?.backgroundColor = NSColor.clear.cgColor
         containerView.layer?.isOpaque = false
         panel.contentView = containerView
 
-        let effectView = NSVisualEffectView()
+        let effectView = NSVisualEffectView(frame: initialBounds)
         effectView.material = .popover
         effectView.blendingMode = .behindWindow
         effectView.state = .active
@@ -216,15 +223,8 @@ final class StatusBarPopoverController: NSObject {
         effectView.layer?.cornerRadius = SonyBarTheme.popoverCornerRadius
         effectView.layer?.cornerCurve = .continuous
         effectView.layer?.masksToBounds = true
-        effectView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.autoresizingMask = [.width, .height]
         containerView.addSubview(effectView)
-
-        NSLayoutConstraint.activate([
-            effectView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
-            effectView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
-            effectView.topAnchor.constraint(equalTo: containerView.topAnchor),
-            effectView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
-        ])
 
         let rootView = PopoverRootContainer(
             content: MenuBarPopoverView(
@@ -248,18 +248,12 @@ final class StatusBarPopoverController: NSObject {
 
         let hosting = NSHostingView(rootView: AnyView(rootView))
         hosting.sizingOptions = []
+        hosting.frame = initialBounds
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.layer?.isOpaque = false
-        hosting.translatesAutoresizingMaskIntoConstraints = false
+        hosting.autoresizingMask = [.width, .height]
         effectView.addSubview(hosting)
-
-        NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: effectView.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: effectView.bottomAnchor)
-        ])
 
         self.panel = panel
         self.visualEffectView = effectView
@@ -445,10 +439,14 @@ final class StatusBarPopoverController: NSObject {
         guard let panel, let button = statusItem?.button else { return }
 
         systemAudio.refresh()
-        hostingView?.layoutSubtreeIfNeeded()
+
+        if let hostingView {
+            hostingView.frame = NSRect(x: 0, y: 0, width: SonyBarTheme.popoverWidth, height: 1000)
+            hostingView.layoutSubtreeIfNeeded()
+        }
 
         let measured = hostingView?.fittingSize.height ?? 0
-        let initialHeight = max(measured, lastMeasuredHeight > 0 ? lastMeasuredHeight : 280)
+        let initialHeight = measured > 40 ? measured : (lastMeasuredHeight > 0 ? lastMeasuredHeight : 280)
         positionAndResizePanel(targetHeight: initialHeight)
 
         NSApp.activate()
@@ -457,6 +455,14 @@ final class StatusBarPopoverController: NSObject {
         button.highlight(true)
 
         installDismissMonitors()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel?.isVisible == true else { return }
+            let settled = self.lastMeasuredHeight > 0
+                ? self.lastMeasuredHeight
+                : (self.hostingView?.fittingSize.height ?? initialHeight)
+            self.positionAndResizePanel(targetHeight: settled)
+        }
     }
 
     func closePopover() {
@@ -469,7 +475,10 @@ final class StatusBarPopoverController: NSObject {
         guard rawHeight > 0 else { return }
         lastMeasuredHeight = rawHeight
         guard let panel, panel.isVisible else { return }
-        positionAndResizePanel(targetHeight: rawHeight)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel?.isVisible == true else { return }
+            self.positionAndResizePanel(targetHeight: self.lastMeasuredHeight)
+        }
     }
 
     private func positionAndResizePanel(targetHeight: CGFloat) {
@@ -486,13 +495,13 @@ final class StatusBarPopoverController: NSObject {
         let buttonRectOnScreen = buttonWindow.convertToScreen(buttonRectInWindow)
 
         let width = SonyBarTheme.popoverWidth
-        let maxHeight = max(200, visible.height - 24)
-        let clampedHeight = min(max(120, ceil(targetHeight)), maxHeight)
+        let anchorTopY = min(buttonRectOnScreen.minY - 6, visible.maxY - 6)
+        let maxAllowedHeight = max(220, floor(anchorTopY - visible.minY - 12))
+        let clampedHeight = min(max(120, ceil(targetHeight)), maxAllowedHeight)
 
-        let anchorTopY = min(buttonRectOnScreen.minY - 6, visible.maxY - 4)
         let centeredX = buttonRectOnScreen.midX - width / 2
         let clampedX = min(max(centeredX, visible.minX + 8), visible.maxX - width - 8)
-        let originY = max(visible.minY + 8, round(anchorTopY - clampedHeight))
+        let originY = round(anchorTopY - clampedHeight)
 
         let newFrame = NSRect(x: round(clampedX), y: originY, width: width, height: clampedHeight)
         let current = panel.frame
@@ -503,6 +512,10 @@ final class StatusBarPopoverController: NSObject {
 
         if changed {
             panel.setFrame(newFrame, display: true)
+            let contentBounds = NSRect(origin: .zero, size: newFrame.size)
+            panel.contentView?.frame = contentBounds
+            visualEffectView?.frame = contentBounds
+            hostingView?.frame = contentBounds
             panel.invalidateShadow()
         }
     }
