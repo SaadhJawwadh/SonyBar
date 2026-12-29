@@ -5,18 +5,18 @@
 <h1 align="center">SonyBar for macOS</h1>
 
 <p align="center">
-  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.2).</strong>
+  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.3).</strong>
 </p>
 
 <p align="center">
   <img src="Assets/readme-preview.png" alt="SonyBar macOS Menu Bar Preview" width="840" />
 </p>
 
-## What's New in v1.5.2
+## What's New in v1.5.3
 
-- **Restored v1.4 Menu-Bar-Only Single Popover**: Removed the separate Settings window and returned to SonyBar's lightweight `344pt` single-popover layout with top refresh/settings controls, soft rounded cards, footer status bar, and inline 4-tab Settings (`General`, `Voice`, `Updates`, `System`).
-- **Refined Visual Polish on Top of v1.4**: Added crisp `0.5pt` hairline card borders, smooth hover/press feedback, reduced-motion support, compact `2.5pt` battery progress bars inside `BatteryPill` cards, Pixel Buds active-bud/ringing dots, and soft-tinted OTA update banners.
-- **Improved Everyday Controls**: Kept all v1.5 features inside the popover including drag-safe Ambient Sound & Headphone Volume sliders, live `ControlChannelState` retry, 1-click **Route Here** audio output switching, `Esc` to close inline Settings, and a clean menu bar icon & battery readout.
+- **Rounded Frosted-Glass Popover & Top-Anchored Sizing**: Replaced SwiftUI `MenuBarExtra(.window)` with a native AppKit `NSStatusItem` and borderless floating `NSPanel` using `NSVisualEffectView` (`.popover` material, `16pt` continuous squircle corners, compositor drop shadow, and adaptive hairline rim) pinned `6pt` below the menu bar icon across all tab switches — plus a right-click quick menu (`Refresh Devices`, `Settings…`, `Quit SonyBar`).
+- **Flush-Right Switches & Rounded Segmented Tabs**: Added `AlignedToggleRow` so every toggle across controls and inline 4-tab Settings (`General`, `Voice`, `Updates`, `System`) aligns flush right, and replaced the boxy stock dark-mode segmented control with a rounded continuous `PopoverSegmentedBar`.
+- **Cleaner Visual Hierarchy & Compact Logs**: Removed harsh edge-to-edge header/footer dividers, elevated the active Device Header card, refined inner pill borders, pinned diagnostics log timestamps to compact `24h` POSIX `HH:mm:ss` format, and balanced footer action buttons.
 
 ## What's New in v1.5.0
 
@@ -106,7 +106,7 @@ To build, install to `/Applications/SonyBar.app`, and launch in one command:
 
 ## Architecture & Protocol Credits
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.2 module layout, protocol safety invariants, stability engineering, and OTA security design.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.3 module layout, protocol safety invariants, stability engineering, and OTA security design.
 
 Built upon community reverse-engineering and official open specifications:
 - [andersnsouza/sony-xm6-web](https://github.com/andersnsouza/sony-xm6-web) — WH-1000XM6 V2 RFCOMM opcodes & init handshake
