@@ -2,15 +2,16 @@ import SwiftUI
 import AppKit
 import UserNotifications
 
-enum SettingsTab: String, CaseIterable, Identifiable {
+public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general = "General"
-    case voice = "Voice"
+    case announcements = "Announcements"
     case updates = "Updates"
-    case system = "System"
+    case diagnostics = "Diagnostics"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 }
 
+/// Native macOS Settings window with system `TabView` tabs and grouped `Form` sections.
 public struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var announcements: AnnouncementService
@@ -60,7 +61,7 @@ public struct SettingsView: View {
         _internalTab = State(initialValue: .general)
     }
 
-    init(
+    public init(
         settings: AppSettings,
         announcements: AnnouncementService,
         launchAtLogin: LaunchAtLoginService,
@@ -90,32 +91,41 @@ public struct SettingsView: View {
             ?? updater.currentVersion.description
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("Settings Section", selection: activeTabBinding) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
+    private var appBuild: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
+    }
 
-            Group {
-                switch activeTabBinding.wrappedValue {
-                case .general:
-                    generalTab
-                case .voice:
-                    voiceTab
-                case .updates:
-                    updatesTab
-                case .system:
-                    systemTab
+    public var body: some View {
+        TabView(selection: activeTabBinding) {
+            generalTab
+                .tabItem {
+                    Label("General", systemImage: "gearshape")
                 }
-            }
+                .tag(SettingsTab.general)
+
+            announcementsTab
+                .tabItem {
+                    Label("Announcements", systemImage: "megaphone")
+                }
+                .tag(SettingsTab.announcements)
+
+            updatesTab
+                .tabItem {
+                    Label("Updates", systemImage: "arrow.down.circle")
+                }
+                .tag(SettingsTab.updates)
+
+            diagnosticsTab
+                .tabItem {
+                    Label("Diagnostics", systemImage: "stethoscope")
+                }
+                .tag(SettingsTab.diagnostics)
         }
-        .padding(12)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(
+            width: SonyBarTheme.settingsWindowWidth,
+            height: SonyBarTheme.settingsWindowHeight
+        )
+        .background(SettingsWindowAccessor())
         .onAppear {
             announcements.refreshNotificationStatus()
             launchAtLogin.refresh()
@@ -129,107 +139,61 @@ public struct SettingsView: View {
     // MARK: - General Tab
 
     private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Menu Bar")
+        Form {
+            Section("Menu Bar & Startup") {
+                Toggle("Only show menu bar icon when connected", isOn: $settings.hideIconWhenDisconnected)
 
-                    Toggle("Only show menu bar icon when connected", isOn: $settings.hideIconWhenDisconnected)
-
-                    HStack(spacing: 8) {
-                        Text("Display Style")
-                            .font(.system(size: 11.5))
-                        Spacer(minLength: 4)
-                        Picker("Display Style", selection: $settings.menuBarDisplayStyle) {
-                            ForEach(MenuBarDisplayStyle.allCases) { style in
-                                Text(style.rawValue).tag(style)
-                            }
-                        }
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(width: 148)
-                    }
-
-                    Toggle(
-                        "Launch SonyBar at login",
-                        isOn: Binding(
-                            get: { launchAtLogin.isEnabled },
-                            set: { launchAtLogin.setEnabled($0) }
-                        )
-                    )
-
-                    if launchAtLogin.requiresApproval {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.orange)
-                            Text("Approval required in Login Items")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                            Spacer(minLength: 4)
-                            Button("Open Login Items") {
-                                launchAtLogin.openLoginItemsSettings()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                        .padding(7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.orange.opacity(0.10))
-                        )
-                    }
-
-                    if let loginError = launchAtLogin.lastError, !loginError.isEmpty {
-                        Text(loginError)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
+                Picker("Display Style", selection: $settings.menuBarDisplayStyle) {
+                    ForEach(MenuBarDisplayStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
                     }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
+
+                Toggle(
+                    "Launch SonyBar at login",
+                    isOn: Binding(
+                        get: { launchAtLogin.isEnabled },
+                        set: { launchAtLogin.setEnabled($0) }
+                    )
+                )
+
+                if launchAtLogin.requiresApproval {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Approval required in Login Items.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Login Items…") {
+                            launchAtLogin.openLoginItemsSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if let loginError = launchAtLogin.lastError, !loginError.isEmpty {
+                    Text(loginError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
 
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Behavior")
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text("On Connect Mode")
-                                .font(.system(size: 11.5))
-                            Spacer(minLength: 4)
-                            Picker("On Connect Mode", selection: $settings.onConnectModePreference) {
-                                ForEach(OnConnectModePreference.allCases) { pref in
-                                    Text(pref.rawValue).tag(pref)
-                                }
-                            }
-                            .labelsHidden()
-                            .controlSize(.small)
-                            .frame(width: 158)
-                        }
-                        Text("Default keeps mobile app settings untouched.")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+            Section("Behavior & Battery") {
+                Picker("On Connect Mode", selection: $settings.onConnectModePreference) {
+                    ForEach(OnConnectModePreference.allCases) { pref in
+                        Text(pref.rawValue).tag(pref)
                     }
+                }
 
-                    Divider().padding(.vertical, 1)
+                Text("Keeping headset setting sends read-only queries on connect so Sony Sound Connect preferences remain untouched.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                    Toggle("Low-battery alert", isOn: $settings.lowBatteryAlertEnabled)
+                Toggle("Low-battery alert", isOn: $settings.lowBatteryAlertEnabled)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("Alert Threshold")
-                                .font(.system(size: 11.5))
-                            Spacer()
-                            Text("\(settings.lowBatteryThreshold)%")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                LabeledContent("Alert Threshold") {
+                    HStack(spacing: 8) {
                         Slider(
                             value: Binding(
                                 get: { Double(settings.lowBatteryThreshold) },
@@ -238,141 +202,103 @@ public struct SettingsView: View {
                             in: 10...30,
                             step: 5
                         )
-                    }
-                    .disabled(!settings.lowBatteryAlertEnabled)
-                    .opacity(settings.lowBatteryAlertEnabled ? 1.0 : 0.5)
+                        .frame(width: 150)
 
-                    Toggle("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
-                        .disabled(!settings.lowBatteryAlertEnabled)
-                        .opacity(settings.lowBatteryAlertEnabled ? 1.0 : 0.5)
+                        Text("\(settings.lowBatteryThreshold)%")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
+                .disabled(!settings.lowBatteryAlertEnabled)
+
+                Toggle("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
+                    .disabled(!settings.lowBatteryAlertEnabled)
             }
 
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Global Shortcuts")
+            Section("Global Shortcuts") {
+                Toggle("Enable global shortcuts", isOn: $settings.globalHotkeysEnabled)
 
-                    Toggle("Enable global shortcuts", isOn: $settings.globalHotkeysEnabled)
-
-                    VStack(spacing: 5) {
-                        ForEach(HotkeyAction.allCases) { action in
-                            HStack(spacing: 7) {
-                                Image(systemName: action.symbolName)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 14)
-                                Text(action.title)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(settings.globalHotkeysEnabled ? Color.primary : Color.secondary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                KeyCapBadge(action.shortcutDisplay)
-                            }
-                        }
+                ForEach(HotkeyAction.allCases) { action in
+                    HStack(spacing: 8) {
+                        Image(systemName: action.symbolName)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16)
+                        Text(action.title)
+                            .foregroundStyle(settings.globalHotkeysEnabled ? Color.primary : Color.secondary)
+                        Spacer()
+                        KeyCapBadge(action.shortcutDisplay)
                     }
-                    .opacity(settings.globalHotkeysEnabled ? 1.0 : 0.65)
-
-                    if let hotkeyError = hotkeys.lastError, !hotkeyError.isEmpty {
-                        HStack(alignment: .top, spacing: 5) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.orange)
-                                .padding(.top, 1)
-                            Text(hotkeyError)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    .opacity(settings.globalHotkeysEnabled ? 1.0 : 0.6)
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
+
+                if let hotkeyError = hotkeys.lastError, !hotkeyError.isEmpty {
+                    Label(hotkeyError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
+        .formStyle(.grouped)
     }
 
-    // MARK: - Voice Tab
+    // MARK: - Announcements Tab
 
-    private var voiceTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Announcements")
+    private var announcementsTab: some View {
+        Form {
+            Section("Triggers") {
+                Toggle("Announce aloud when connected", isOn: $settings.speakOnConnect)
+                Toggle("Announce aloud when disconnected", isOn: $settings.speakOnDisconnect)
+                Toggle("Include battery level in announcement", isOn: $settings.includeBatteryInAnnouncement)
+                Toggle("Show macOS notification banner", isOn: $settings.showBannerNotification)
 
-                    Toggle("Announce aloud when connected", isOn: $settings.speakOnConnect)
-                    Toggle("Announce aloud when disconnected", isOn: $settings.speakOnDisconnect)
-                    Toggle("Include battery level in announcement", isOn: $settings.includeBatteryInAnnouncement)
-                    Toggle("Show macOS notification banner", isOn: $settings.showBannerNotification)
-
-                    Divider().padding(.vertical, 1)
-
-                    notificationPermissionRow
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
+                notificationPermissionRow
             }
 
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Speech Voice")
+            Section("Voice") {
+                Picker("Voice", selection: $settings.speechVoiceIdentifier) {
+                    Text("System Default").tag("")
+                    ForEach(voices) { voice in
+                        Text(voice.displayName).tag(voice.id)
+                    }
+                }
 
+                LabeledContent("Speech Rate") {
                     HStack(spacing: 8) {
-                        Text("Voice")
-                            .font(.system(size: 11.5))
-                        Spacer(minLength: 4)
-                        Picker("Voice", selection: $settings.speechVoiceIdentifier) {
-                            Text("System Default").tag("")
-                            ForEach(voices) { voice in
-                                Text(voice.displayName).tag(voice.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(width: 175)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("Speech Rate")
-                                .font(.system(size: 11.5))
-                            Spacer()
-                            Text(speechRateLabel)
-                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
                         Slider(value: $settings.speechRate, in: 0.35...0.65)
+                            .frame(width: 170)
+                        Text(speechRateLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, alignment: .trailing)
                     }
+                }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("Speech Volume")
-                                .font(.system(size: 11.5))
-                            Spacer()
-                            Text("\(Int((settings.speechVolume * 100).rounded()))%")
-                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                LabeledContent("Speech Volume") {
+                    HStack(spacing: 8) {
                         Slider(value: $settings.speechVolume, in: 0.2...1.0)
+                            .frame(width: 170)
+                        Text("\(Int((settings.speechVolume * 100).rounded()))%")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, alignment: .trailing)
                     }
+                }
 
+                HStack {
+                    Spacer()
                     Button {
                         announcements.testAnnouncement(for: bluetooth.selectedDevice)
                     } label: {
                         Label("Test Announcement", systemImage: "speaker.wave.2.fill")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
                 }
             }
         }
+        .formStyle(.grouped)
         .onAppear {
             announcements.refreshNotificationStatus()
         }
@@ -380,39 +306,42 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var notificationPermissionRow: some View {
-        HStack(spacing: 6) {
+        LabeledContent("System Permission") {
             switch announcements.notificationAuthStatus {
             case .authorized, .provisional, .ephemeral:
-                StatusDot(color: .green, size: 6)
-                Text("Banner Notifications Authorized")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-            case .denied:
-                StatusDot(color: .orange, size: 6)
-                Text("Notifications Blocked")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.orange)
-                Spacer(minLength: 4)
-                Button("Open Notification Settings") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                        NSWorkspace.shared.open(url)
-                    }
+                HStack(spacing: 6) {
+                    StatusDot(color: .green, size: 6.5)
+                    Text("Authorized")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+            case .denied:
+                HStack(spacing: 8) {
+                    StatusDot(color: .orange, size: 6.5)
+                    Text("Blocked")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                    Button("Open Settings…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
             case .notDetermined:
-                StatusDot(color: .secondary, size: 6)
-                Text("Notification Permission Not Determined")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    StatusDot(color: .secondary, size: 6.5)
+                    Text("Not Determined")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             @unknown default:
-                StatusDot(color: .secondary, size: 6)
-                Text("Notification Status Unknown")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    StatusDot(color: .secondary, size: 6.5)
+                    Text("Unknown")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -426,76 +355,59 @@ public struct SettingsView: View {
     // MARK: - Updates Tab
 
     private var updatesTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Software Updates") {
-                        Text("v\(appVersion)")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Color.primary.opacity(0.07), in: Capsule())
-                    }
+        Form {
+            Section("SonyBar") {
+                LabeledContent("Version") {
+                    Text("\(appVersion) (build \(appBuild))")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
 
-                    Toggle("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
-                    Toggle("Include pre-release updates", isOn: $settings.includePrereleaseUpdates)
+                Toggle("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
+                Toggle("Include pre-release updates", isOn: $settings.includePrereleaseUpdates)
 
-                    Divider().padding(.vertical, 1)
+                LabeledContent("Last Checked") {
+                    Text(lastCheckedDescription)
+                        .foregroundStyle(.secondary)
+                }
 
-                    HStack {
-                        Text("Last Checked")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(lastCheckedDescription)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
-
+                LabeledContent("Status") {
                     HStack(spacing: 6) {
                         updateStatusIndicator
                         Text(updateStatusSummary)
-                            .font(.system(size: 11))
                             .foregroundStyle(updateStatusColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            updater.checkForUpdates(userInitiated: true)
-                        } label: {
-                            HStack(spacing: 5) {
-                                if case .checking = updater.state {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                }
-                                Text("Check for Updates")
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(updater.state.isUpdateOperationInFlight)
-
-                        Button("View Releases on GitHub") {
-                            updater.openReleasePage()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                            .multilineTextAlignment(.trailing)
                     }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 11.5))
+
+                HStack(spacing: 8) {
+                    Button("View Releases on GitHub…") {
+                        updater.openReleasePage()
+                    }
+                    Spacer()
+                    Button {
+                        updater.checkForUpdates(userInitiated: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if case .checking = updater.state {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                            Text("Check for Updates")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(updater.state.isUpdateOperationInFlight)
+                }
             }
 
             if updater.state.shouldShowBanner {
-                UpdateBannerView(updater: updater)
+                Section("Available Update") {
+                    UpdateBannerView(updater: updater, style: .detailed)
+                }
             }
         }
+        .formStyle(.grouped)
     }
 
     private var lastCheckedDescription: String {
@@ -510,34 +422,34 @@ public struct SettingsView: View {
             ProgressView()
                 .controlSize(.mini)
         case .upToDate, .readyToOpenInstaller:
-            StatusDot(color: .green, size: 6)
+            StatusDot(color: .green, size: 6.5)
         case .available:
-            StatusDot(color: .accentColor, size: 6, isPulsing: true)
+            StatusDot(color: .accentColor, size: 6.5, isPulsing: true)
         case .error:
-            StatusDot(color: .orange, size: 6)
+            StatusDot(color: .orange, size: 6.5)
         case .idle:
-            StatusDot(color: .secondary, size: 6)
+            StatusDot(color: .secondary, size: 6.5)
         }
     }
 
     private var updateStatusSummary: String {
         switch updater.state {
         case .idle:
-            return "Ready to check GitHub Releases."
+            return "Ready to check GitHub Releases"
         case .checking:
-            return "Checking GitHub Releases…"
+            return "Checking…"
         case .upToDate:
-            return "SonyBar v\(appVersion) is up to date."
+            return "Up to date"
         case .available(let release):
-            return "SonyBar v\(release.version.description) is available."
+            return "v\(release.version.description) available"
         case .downloading(let release, let progress, _, _):
-            return "Downloading v\(release.version.description) (\(Int((min(1.0, max(0.0, progress)) * 100).rounded()))%)…"
+            return "Downloading v\(release.version.description) (\(Int((min(1.0, max(0.0, progress)) * 100).rounded()))%)"
         case .verifying(let release):
             return "Verifying v\(release.version.description)…"
         case .installing(let release):
             return "Installing v\(release.version.description)…"
         case .readyToOpenInstaller(let release, _):
-            return "Installer for v\(release.version.description) is ready."
+            return "Installer ready for v\(release.version.description)"
         case .error(let message, _):
             return message
         }
@@ -545,125 +457,87 @@ public struct SettingsView: View {
 
     private var updateStatusColor: Color {
         switch updater.state {
-        case .error:
-            return .orange
-        case .available:
-            return .accentColor
-        case .upToDate, .readyToOpenInstaller:
-            return .green
-        case .idle, .checking, .downloading, .verifying, .installing:
-            return .secondary
+        case .error: return .orange
+        case .available: return .accentColor
+        case .upToDate, .readyToOpenInstaller: return .green
+        case .idle, .checking, .downloading, .verifying, .installing: return .secondary
         }
     }
 
-    // MARK: - System Tab
+    // MARK: - Diagnostics Tab
 
-    private var systemTab: some View {
+    private var diagnosticsTab: some View {
         let connectedCount = bluetooth.devices.filter(\.isConnected).count
-        let protocolSummary = activeProtocolSummary
 
-        return VStack(alignment: .leading, spacing: 10) {
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Live Status")
-
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                        alignment: .leading,
-                        spacing: 7
-                    ) {
-                        statusMetric(
-                            title: "Bluetooth",
-                            value: bluetooth.isBluetoothPoweredOn ? "Powered On" : "Off",
-                            dotColor: bluetooth.isBluetoothPoweredOn ? .green : .red
-                        )
-                        statusMetric(
-                            title: "Connected",
-                            value: "\(connectedCount) / \(bluetooth.devices.count)",
-                            dotColor: connectedCount > 0 ? .green : .secondary
-                        )
-                        statusMetric(
-                            title: "Protocol",
-                            value: protocolSummary,
-                            dotColor: connectedCount > 0 ? .accentColor : .secondary
-                        )
-                        statusMetric(
-                            title: "Global Hotkeys",
-                            value: hotkeys.isActive ? "Active" : "Off",
-                            dotColor: hotkeys.isActive ? .green : .secondary
-                        )
+        return Form {
+            Section("Live Status") {
+                LabeledContent("Bluetooth") {
+                    HStack(spacing: 6) {
+                        StatusDot(color: bluetooth.isBluetoothPoweredOn ? .green : .red, size: 6.5)
+                        Text(bluetooth.isBluetoothPoweredOn ? "Powered On" : "Turned Off")
                     }
+                }
+                LabeledContent("Connected Devices") {
+                    Text("\(connectedCount) of \(bluetooth.devices.count) paired")
+                        .monospacedDigit()
+                }
+                LabeledContent("Active Protocol") {
+                    Text(activeProtocolSummary)
+                }
+                LabeledContent("Global Hotkeys") {
+                    Text(hotkeys.isActive ? "Active" : "Off")
+                        .foregroundStyle(hotkeys.isActive ? Color.green : Color.secondary)
                 }
             }
 
-            SonyBarCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader("Diagnostics Log") {
-                        Text("\(diagnostics.entries.count)")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.07), in: Capsule())
-                    }
-
-                    if diagnostics.entries.isEmpty {
-                        Text("No diagnostic events recorded yet.")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color.primary.opacity(0.04))
-                            )
-                    } else {
-                        ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(alignment: .leading, spacing: 5) {
-                                ForEach(Array(diagnostics.entries.reversed())) { entry in
-                                    diagnosticRow(entry)
-                                }
+            Section("Event Log (\(diagnostics.entries.count))") {
+                if diagnostics.entries.isEmpty {
+                    Text("No diagnostic events recorded yet.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 88, alignment: .center)
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(diagnostics.entries.reversed())) { entry in
+                                diagnosticRow(entry)
                             }
-                            .padding(7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxHeight: 145)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.primary.opacity(0.045))
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 150)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        copyDiagnosticsReport()
+                    } label: {
+                        Label(
+                            didCopyReport ? "Copied!" : "Copy Report",
+                            systemImage: didCopyReport ? "checkmark" : "doc.on.doc"
                         )
                     }
+                    .buttonStyle(.borderedProminent)
 
-                    HStack(spacing: 6) {
-                        Button {
-                            copyDiagnosticsReport()
-                        } label: {
-                            Label(
-                                didCopyReport ? "Copied!" : "Copy Report",
-                                systemImage: didCopyReport ? "checkmark" : "doc.on.doc"
-                            )
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    Button("Clear") {
+                        diagnostics.clear()
+                    }
+                    .disabled(diagnostics.entries.isEmpty)
 
-                        Button("Clear") {
-                            diagnostics.clear()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(diagnostics.entries.isEmpty)
+                    Spacer()
 
-                        Spacer(minLength: 2)
-
-                        Button("GitHub") {
-                            updater.openReleasePage()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    Button("GitHub Releases…") {
+                        updater.openReleasePage()
                     }
                 }
             }
         }
+        .formStyle(.grouped)
     }
 
     private var activeProtocolSummary: String {
@@ -678,28 +552,6 @@ public struct SettingsView: View {
         return unique.joined(separator: ", ")
     }
 
-    private func statusMetric(title: String, value: String, dotColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2.5) {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 5) {
-                StatusDot(color: dotColor, size: 5.5)
-                Text(value)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-    }
-
     private func diagnosticRow(_ entry: DiagnosticEntry) -> some View {
         let tint: Color = {
             switch entry.level {
@@ -709,21 +561,21 @@ public struct SettingsView: View {
             }
         }()
 
-        return HStack(alignment: .top, spacing: 5) {
+        return HStack(alignment: .top, spacing: 6) {
             Text(Self.logTimeFormatter.string(from: entry.timestamp))
-                .font(.system(size: 9.5, design: .monospaced))
+                .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
 
             Text(entry.category.rawValue)
-                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
                 .foregroundStyle(tint)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
 
             Text(entry.message)
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(entry.level == .info ? Color.primary : tint)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)

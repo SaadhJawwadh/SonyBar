@@ -427,8 +427,8 @@ public final class UpdateService: ObservableObject {
         self.diagnostics = diagnostics
         let rawVersion = currentVersionString
             ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
-            ?? "1.5.0"
-        self.currentVersion = SemanticVersion(rawVersion) ?? SemanticVersion(major: 1, minor: 5, patch: 0)
+            ?? "1.5.1"
+        self.currentVersion = SemanticVersion(rawVersion) ?? SemanticVersion(major: 1, minor: 5, patch: 1)
         self.repositorySlug = repositorySlug
         self.onUpdateFound = onUpdateFound
 

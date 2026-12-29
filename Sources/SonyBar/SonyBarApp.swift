@@ -5,6 +5,7 @@ import Combine
 @MainActor
 private final class AppCoordinator: ObservableObject {
     @Published var forceRevealMenuBar: Bool = false
+    @Published var selectedSettingsTab: SettingsTab = .general
     private var cancellables: Set<AnyCancellable> = []
 
     func bind(
@@ -170,27 +171,39 @@ struct SonyBarApp: App {
         MenuBarExtra(isInserted: menuBarIsVisible) {
             MenuBarPopoverView(
                 bluetooth: bluetooth,
-                settings: settings,
-                announcements: announcements,
-                launchAtLogin: launchAtLogin,
                 systemAudio: systemAudio,
                 updater: updater,
-                diagnostics: diagnostics,
-                hotkeys: hotkeys
+                onOpenSettings: { tab in
+                    coordinator.selectedSettingsTab = tab
+                }
             )
             .frame(width: SonyBarTheme.popoverWidth)
             .fixedSize(horizontal: false, vertical: true)
         } label: {
-            MenuBarStatusLabel(bluetooth: bluetooth, settings: settings, updater: updater)
+            MenuBarStatusLabel(bluetooth: bluetooth, settings: settings)
         }
         .menuBarExtraStyle(.window)
+
+        Window("SonyBar Settings", id: "settings") {
+            SettingsView(
+                settings: settings,
+                announcements: announcements,
+                launchAtLogin: launchAtLogin,
+                updater: updater,
+                diagnostics: diagnostics,
+                bluetooth: bluetooth,
+                hotkeys: hotkeys,
+                selectedTab: $coordinator.selectedSettingsTab
+            )
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
     }
 }
 
 private struct MenuBarStatusLabel: View {
     @ObservedObject var bluetooth: BluetoothManager
     @ObservedObject var settings: AppSettings
-    @ObservedObject var updater: UpdateService
 
     var body: some View {
         HStack(spacing: 4) {
@@ -213,14 +226,6 @@ private struct MenuBarStatusLabel: View {
             } else {
                 Image(systemName: "headphones")
                     .opacity(0.65)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if updater.hasAvailableUpdate {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 5, height: 5)
-                    .offset(x: 2, y: -1)
             }
         }
     }
