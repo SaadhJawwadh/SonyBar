@@ -5,14 +5,14 @@
 <h1 align="center">SonyBar for macOS</h1>
 
 <p align="center">
-  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.3).</strong>
+  <strong>Native Apple Silicon macOS menu bar controller, connection announcer, and self-updating utility for Sony headphones and Google Pixel Buds (v1.5.4).</strong>
 </p>
 
 <p align="center">
   <img src="Assets/readme-preview.png" alt="SonyBar macOS Menu Bar Preview" width="840" />
 </p>
 
-## What's New in v1.5.3
+## What's New in v1.5.4
 
 - **Rounded Frosted-Glass Popover & Top-Anchored Sizing**: Replaced SwiftUI `MenuBarExtra(.window)` with a native AppKit `NSStatusItem` and borderless floating `NSPanel` using `NSVisualEffectView` (`.popover` material, `16pt` continuous squircle corners, compositor drop shadow, and adaptive hairline rim) pinned `6pt` below the menu bar icon across all tab switches — plus a right-click quick menu (`Refresh Devices`, `Settings…`, `Quit SonyBar`).
 - **Flush-Right Switches & Rounded Segmented Tabs**: Added `AlignedToggleRow` so every toggle across controls and inline 4-tab Settings (`General`, `Voice`, `Updates`, `System`) aligns flush right, and replaced the boxy stock dark-mode segmented control with a rounded continuous `PopoverSegmentedBar`.
@@ -106,7 +106,7 @@ To build, install to `/Applications/SonyBar.app`, and launch in one command:
 
 ## Architecture & Protocol Credits
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.3 module layout, protocol safety invariants, stability engineering, and OTA security design.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full v1.5.4 module layout, protocol safety invariants, stability engineering, and OTA security design.
 
 Built upon community reverse-engineering and official open specifications:
 - [andersnsouza/sony-xm6-web](https://github.com/andersnsouza/sony-xm6-web) — WH-1000XM6 V2 RFCOMM opcodes & init handshake

@@ -1,4 +1,4 @@
-# SonyBar v1.5.3 — Architecture & Protocol Specification
+# SonyBar v1.5.4 — Architecture & Protocol Specification
 
 ## 1. System Overview
 
@@ -12,7 +12,7 @@ It runs as an `LSUIElement` agent (no Dock icon), automatically hides its menu b
 SonyBar/
 ├── .github/workflows/ci-release.yml       # macos-15 CI (lint, test, build, package) & v* GitHub Release
 ├── Package.swift                          # SwiftPM manifest (macOS 14+, Swift 5.9+, zero external deps)
-├── Resources/Info.plist                   # Bundle ID com.sonybar.macos.app, v1.5.3 (build 12)
+├── Resources/Info.plist                   # Bundle ID com.sonybar.macos.app, v1.5.4 (build 13)
 ├── build_dmg.sh                           # Dynamic-version build, codesign, .zip, .dmg/.pkg, SHA256SUMS.txt
 ├── install.sh                             # Wrapper invoking build_dmg.sh --install
 ├── Sources/SonyBar/
