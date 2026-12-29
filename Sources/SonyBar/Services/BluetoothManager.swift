@@ -578,8 +578,8 @@ public final class BluetoothManager: NSObject, ObservableObject {
             return .overEar
         }
         // Bluetooth Major Device Class 0x04 = Audio/Video, Minor 0x06 = Headphones.
-        if btDevice.getDeviceClassMajor() == BluetoothDeviceClassMajor(0x04) {
-            if btDevice.getDeviceClassMinor() == BluetoothDeviceClassMinor(0x06) {
+        if btDevice.getClassMajor() == BluetoothDeviceClassMajor(0x04) {
+            if btDevice.getClassMinor() == BluetoothDeviceClassMinor(0x06) {
                 return .overEar
             }
         }
