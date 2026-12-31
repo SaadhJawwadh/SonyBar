@@ -172,4 +172,125 @@ struct DeviceAndProtocolTests {
         let ringPackets = FastPairProtocol.extractPackets(from: &ringBuf)
         #expect(ringPackets == [.init(group: 0x04, code: 0x01, data: [0x03, 45])])
     }
+
+    @Test("Derives accurate DeviceCapabilities across Sony families and Pixel Buds")
+    func deviceCapabilitiesMatrix() {
+        let xm6 = SonyDevice.capabilities(for: "WH-1000XM6", protocolVersion: .v2, modelFamily: .wh1000xm6)
+        #expect(xm6 == DeviceCapabilities(
+            supportsNoiseControl: true,
+            supportsFocusOnVoice: true,
+            supportsHeadphoneVolume: true,
+            supportsEQ: false,
+            supportsSpeakToChat: true,
+            supportsDSEE: true
+        ))
+
+        let xm5 = SonyDevice.capabilities(for: "WH-1000XM5", protocolVersion: .v2, modelFamily: .v2Standard)
+        #expect(xm5 == DeviceCapabilities(
+            supportsNoiseControl: true,
+            supportsFocusOnVoice: true,
+            supportsHeadphoneVolume: true,
+            supportsEQ: true,
+            supportsSpeakToChat: true,
+            supportsDSEE: true
+        ))
+
+        let ch520 = SonyDevice.capabilities(for: "WH-CH520", protocolVersion: .v2, modelFamily: .v2Standard)
+        #expect(ch520.supportsNoiseControl == false)
+        #expect(ch520.supportsFocusOnVoice == false)
+        #expect(ch520.supportsSpeakToChat == false)
+        #expect(ch520.supportsHeadphoneVolume == true)
+        #expect(ch520.supportsEQ == true)
+        #expect(ch520.supportsDSEE == true)
+
+        let c500 = SonyDevice.capabilities(for: "WF-C500", protocolVersion: .v2, modelFamily: .v2Standard)
+        #expect(c500.supportsNoiseControl == false)
+        #expect(c500.supportsSpeakToChat == false)
+
+        let ch720n = SonyDevice.capabilities(for: "WH-CH720N", protocolVersion: .v2, modelFamily: .v2Standard)
+        #expect(ch720n.supportsNoiseControl == true)
+        #expect(ch720n.supportsSpeakToChat == false)
+
+        let xm4 = SonyDevice.capabilities(for: "WH-1000XM4", protocolVersion: .v1, modelFamily: .v1Legacy)
+        #expect(xm4 == DeviceCapabilities(
+            supportsNoiseControl: true,
+            supportsFocusOnVoice: true,
+            supportsHeadphoneVolume: false,
+            supportsEQ: true,
+            supportsSpeakToChat: false,
+            supportsDSEE: true
+        ))
+
+        let pixel = SonyDevice.capabilities(for: "Pixel Buds Pro 2", protocolVersion: .fastPair, modelFamily: .pixelBuds)
+        #expect(pixel == DeviceCapabilities(
+            supportsNoiseControl: true,
+            supportsFocusOnVoice: false,
+            supportsHeadphoneVolume: false,
+            supportsEQ: false,
+            supportsSpeakToChat: false,
+            supportsDSEE: false
+        ))
+    }
+
+    @Test("LowBatteryEvaluator handles threshold, dedup, charging suppression, +5% hysteresis, and disabled state")
+    func lowBatteryEvaluator() {
+        // Trigger at threshold when not notified.
+        let trigger = LowBatteryEvaluator.evaluate(level: 20, isAnyCharging: false, threshold: 20, alreadyNotified: false, enabled: true)
+        #expect(trigger.shouldNotify == true && trigger.nextNotified == true)
+
+        // Dedup while still below recovery band.
+        let dedup = LowBatteryEvaluator.evaluate(level: 23, isAnyCharging: false, threshold: 20, alreadyNotified: true, enabled: true)
+        #expect(dedup.shouldNotify == false && dedup.nextNotified == true)
+
+        // Re-arm once battery reaches threshold + 5%.
+        let rearmed = LowBatteryEvaluator.evaluate(level: 25, isAnyCharging: false, threshold: 20, alreadyNotified: true, enabled: true)
+        #expect(rearmed.shouldNotify == false && rearmed.nextNotified == false)
+
+        // Charging suppresses alert and resets notified flag.
+        let charging = LowBatteryEvaluator.evaluate(level: 10, isAnyCharging: true, threshold: 20, alreadyNotified: true, enabled: true)
+        #expect(charging.shouldNotify == false && charging.nextNotified == false)
+
+        // Disabled never fires.
+        let disabled = LowBatteryEvaluator.evaluate(level: 5, isAnyCharging: false, threshold: 20, alreadyNotified: false, enabled: false)
+        #expect(disabled.shouldNotify == false && disabled.nextNotified == false)
+    }
+
+    @Test("AudioDeviceMatcher prioritizes Bluetooth MAC UID over name and avoids substring collisions")
+    func audioDeviceMatcher() {
+        // Renamed headset still matches by Bluetooth MAC in CoreAudio UID (priority 0).
+        let uidMatch = AudioDeviceMatcher.matches(
+            targetName: "Desk Headphones",
+            targetBluetoothAddress: "AC:80:0A:12:34:56",
+            candidateName: "Renamed Sony",
+            candidateUID: "AC-80-0A-12-34-56:output"
+        )
+        #expect(uidMatch == 0)
+
+        // Exact normalized name match (priority 1).
+        let exactName = AudioDeviceMatcher.matches(
+            targetName: "WH-1000XM6",
+            targetBluetoothAddress: nil,
+            candidateName: "  wh-1000xm6  ",
+            candidateUID: "built-in-speaker"
+        )
+        #expect(exactName == 1)
+
+        // Whole-phrase containment match (priority 2) for non-generic names.
+        let phrase = AudioDeviceMatcher.matches(
+            targetName: "Pixel Buds Pro 2",
+            targetBluetoothAddress: nil,
+            candidateName: "Saadh's Pixel Buds Pro 2",
+            candidateUID: nil
+        )
+        #expect(phrase == 2)
+
+        // Generic names must not trigger containment match.
+        let generic = AudioDeviceMatcher.matches(
+            targetName: "Pixel Buds",
+            targetBluetoothAddress: nil,
+            candidateName: "Pixel Buds Pro 2",
+            candidateUID: "AA-BB-CC-DD-EE-FF:output"
+        )
+        #expect(generic == nil)
+    }
 }

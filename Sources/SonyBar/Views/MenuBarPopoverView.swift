@@ -13,6 +13,9 @@ public struct MenuBarPopoverView: View {
     @ObservedObject var navigation: PopoverNavigationState
     private let onDismissPopover: () -> Void
 
+    @State private var refreshBounceCount = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init(
         bluetooth: BluetoothManager,
         settings: AppSettings,
@@ -46,48 +49,101 @@ public struct MenuBarPopoverView: View {
         VStack(spacing: 0) {
             topBar
 
-            if navigation.showingSettings {
-                SettingsView(
-                    settings: settings,
-                    announcements: announcements,
-                    launchAtLogin: launchAtLogin,
-                    updater: updater,
-                    diagnostics: diagnostics,
-                    bluetooth: bluetooth,
-                    hotkeys: hotkeys,
-                    selectedTab: $navigation.selectedSettingsTab
-                )
-            } else if !bluetooth.isBluetoothPoweredOn {
-                VStack(spacing: 10) {
-                    if updater.state.shouldShowBanner {
-                        UpdateBannerView(updater: updater, style: .compact)
-                    }
-                    BluetoothOffView(onOpenBluetoothSettings: openBluetoothSettings)
+            ZStack(alignment: .top) {
+                popoverBodyContent
+                    .id(navigation.showingSettings ? "settings" : "controls")
+                    .transition(pageTransition)
+            }
+            .clipped()
+            .animation(reduceMotion ? nil : SonyBarTheme.liquidSpring, value: navigation.showingSettings)
+
+            footerBar
+        }
+        .frame(width: SonyBarTheme.popoverWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .background { keyboardShortcutHandlers }
+    }
+
+    private var pageTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        if navigation.showingSettings {
+            return .asymmetric(
+                insertion: .opacity.combined(with: .move(edge: .trailing)),
+                removal: .opacity.combined(with: .move(edge: .leading))
+            )
+        }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .move(edge: .leading)),
+            removal: .opacity.combined(with: .move(edge: .trailing))
+        )
+    }
+
+    @ViewBuilder
+    private var popoverBodyContent: some View {
+        if navigation.showingSettings {
+            SettingsView(
+                settings: settings,
+                announcements: announcements,
+                launchAtLogin: launchAtLogin,
+                updater: updater,
+                diagnostics: diagnostics,
+                bluetooth: bluetooth,
+                hotkeys: hotkeys,
+                selectedTab: $navigation.selectedSettingsTab
+            )
+        } else if !bluetooth.isBluetoothPoweredOn {
+            VStack(spacing: 10) {
+                if updater.state.shouldShowBanner {
+                    UpdateBannerView(updater: updater, style: .compact)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .fixedSize(horizontal: false, vertical: true)
-            } else if let device = bluetooth.selectedDevice {
-                VStack(spacing: 10) {
-                    if updater.state.shouldShowBanner {
-                        UpdateBannerView(updater: updater, style: .compact)
+                BluetoothOffView(onOpenBluetoothSettings: openBluetoothSettings)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
+        } else if let selected = bluetooth.selectedDevice {
+            let connectedDevices = bluetooth.devices.filter(\.isConnected)
+            let disconnectedDevices = bluetooth.devices.filter { !$0.isConnected }
+            let hideDisconnected = settings.hideDisconnectedDevices && !connectedDevices.isEmpty
+            let visibleDevices = hideDisconnected ? connectedDevices : bluetooth.devices
+            let hiddenDevices = hideDisconnected ? disconnectedDevices : []
+            let device = (hideDisconnected && !selected.isConnected) ? (connectedDevices.first ?? selected) : selected
+            let isCurrentOutput = systemAudio.isCurrentOutput(
+                matchingDeviceName: device.name,
+                bluetoothAddress: device.id
+            )
+
+            VStack(spacing: 10) {
+                if updater.state.shouldShowBanner {
+                    UpdateBannerView(updater: updater, style: .compact)
+                }
+
+                DeviceHeaderView(
+                    devices: visibleDevices,
+                    selectedDevice: device,
+                    isCurrentAudioOutput: isCurrentOutput,
+                    hiddenDisconnectedDevices: hiddenDevices,
+                    onSelect: { bluetooth.selectedDeviceID = $0 },
+                    onConnectToggle: {
+                        device.isConnected
+                            ? bluetooth.disconnect(deviceID: device.id)
+                            : bluetooth.connect(deviceID: device.id)
+                    },
+                    onRetryControl: { bluetooth.reconnectControlChannel(for: device.id) },
+                    onRouteAudioHere: {
+                        _ = systemAudio.routeOutput(
+                            matchingDeviceName: device.name,
+                            bluetoothAddress: device.id
+                        )
+                    },
+                    onConnectHiddenDevice: { id in
+                        bluetooth.selectedDeviceID = id
+                        bluetooth.connect(deviceID: id)
                     }
+                )
 
-                    DeviceHeaderView(
-                        devices: bluetooth.devices,
-                        selectedDevice: device,
-                        isCurrentAudioOutput: systemAudio.isCurrentOutput(matchingDeviceName: device.name),
-                        onSelect: { bluetooth.selectedDeviceID = $0 },
-                        onConnectToggle: {
-                            device.isConnected
-                                ? bluetooth.disconnect(deviceID: device.id)
-                                : bluetooth.connect(deviceID: device.id)
-                        },
-                        onRetryControl: { bluetooth.reconnectControlChannel(for: device.id) },
-                        onRouteAudioHere: { _ = systemAudio.routeOutput(matchingDeviceName: device.name) }
-                    )
-
-                    if device.isConnected {
+                if device.isConnected {
+                    if device.capabilities.supportsNoiseControl {
                         NoiseControlView(
                             device: device,
                             onModeChange: { bluetooth.setNoiseControl(mode: $0, for: device.id) },
@@ -98,47 +154,43 @@ public struct MenuBarPopoverView: View {
                                 bluetooth.setNoiseControl(mode: .ambientSound, focusOnVoice: $0, for: device.id)
                             }
                         )
+                    }
 
-                        QuickTogglesView(
-                            device: device,
-                            settings: settings,
-                            systemAudio: systemAudio,
-                            onVolumeChange: { bluetooth.setVolume($0, for: device.id) },
-                            onEQChange: { bluetooth.setEQPreset($0, for: device.id) },
-                            onSpeakToChatToggle: { bluetooth.setSpeakToChat($0, for: device.id) },
-                            onDSEEToggle: { bluetooth.setDSEEExtreme($0, for: device.id) },
-                            onRingPixelBuds: { bluetooth.ringPixelBuds(mask: $0, for: device.id) },
-                            onAnnounceNow: { bluetooth.announceCurrentStatus(for: device.id) }
-                        )
-                    } else {
-                        DisconnectedCardView(device: device) {
-                            bluetooth.connect(deviceID: device.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-                VStack(spacing: 10) {
-                    if updater.state.shouldShowBanner {
-                        UpdateBannerView(updater: updater, style: .compact)
-                    }
-                    EmptyDevicesView(
-                        message: bluetooth.statusMessage,
-                        onOpenBluetoothSettings: openBluetoothSettings
+                    QuickTogglesView(
+                        device: device,
+                        settings: settings,
+                        systemAudio: systemAudio,
+                        isCurrentAudioOutput: isCurrentOutput,
+                        onVolumeChange: { bluetooth.setVolume($0, for: device.id) },
+                        onEQChange: { bluetooth.setEQPreset($0, for: device.id) },
+                        onSpeakToChatToggle: { bluetooth.setSpeakToChat($0, for: device.id) },
+                        onDSEEToggle: { bluetooth.setDSEEExtreme($0, for: device.id) },
+                        onRingPixelBuds: { bluetooth.ringPixelBuds(mask: $0, for: device.id) },
+                        onAnnounceNow: { bluetooth.announceCurrentStatus(for: device.id) }
                     )
+                } else {
+                    DisconnectedCardView(device: device) {
+                        bluetooth.connect(deviceID: device.id)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .fixedSize(horizontal: false, vertical: true)
             }
-
-            footerBar
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            VStack(spacing: 10) {
+                if updater.state.shouldShowBanner {
+                    UpdateBannerView(updater: updater, style: .compact)
+                }
+                EmptyDevicesView(
+                    message: bluetooth.statusMessage,
+                    onOpenBluetoothSettings: openBluetoothSettings
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: SonyBarTheme.popoverWidth)
-        .fixedSize(horizontal: false, vertical: true)
-        .background { keyboardShortcutHandlers }
     }
 
     // MARK: - Top Bar
@@ -163,40 +215,126 @@ public struct MenuBarPopoverView: View {
 
             Spacer()
 
-            Button(action: triggerRefresh) {
-                if bluetooth.isRefreshing {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 12, height: 12)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
-                }
-            }
-            .buttonStyle(HoverIconButtonStyle(size: 24, cornerRadius: 6))
-            .help("Refresh paired devices (⌘R)")
-            .accessibilityLabel("Refresh paired devices")
-
-            Button(action: toggleSettings) {
-                Image(systemName: navigation.showingSettings ? "chevron.left.circle.fill" : "gearshape")
-                    .font(.system(size: 13, weight: .medium))
-                    .overlay(alignment: .topTrailing) {
-                        if updater.hasAvailableUpdate && !navigation.showingSettings {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 5, height: 5)
-                                .offset(x: 2, y: -1)
-                                .accessibilityHidden(true)
-                        }
-                    }
-            }
-            .buttonStyle(HoverIconButtonStyle(size: 24, cornerRadius: 6))
-            .help(navigation.showingSettings ? "Back to Controls (⌘,)" : "Settings (⌘,)")
-            .accessibilityLabel(navigation.showingSettings ? "Back to Controls" : "Settings")
+            topBarActionButtons
         }
         .padding(.horizontal, 14)
         .padding(.top, 12)
         .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private var topBarActionButtons: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                HStack(spacing: 6) {
+                    refreshIconButton(useLiquidGlass: true)
+                    settingsIconButton(useLiquidGlass: true)
+                }
+            }
+        } else {
+            HStack(spacing: 4) {
+                refreshIconButton(useLiquidGlass: false)
+                settingsIconButton(useLiquidGlass: false)
+            }
+        }
+        #else
+        HStack(spacing: 4) {
+            refreshIconButton(useLiquidGlass: false)
+            settingsIconButton(useLiquidGlass: false)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func refreshIconButton(useLiquidGlass: Bool) -> some View {
+        let icon = Group {
+            if bluetooth.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 12, height: 12)
+            } else {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .symbolEffect(.bounce, value: refreshBounceCount)
+            }
+        }
+        .frame(width: 28, height: 28)
+        .foregroundStyle(Color.primary)
+        .contentShape(Circle())
+
+        #if compiler(>=6.2)
+        if useLiquidGlass, #available(macOS 26.0, *) {
+            Button(action: triggerRefresh) {
+                icon
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+            .buttonStyle(TactilePressButtonStyle(pressedScale: 0.93))
+            .focusEffectDisabled()
+            .help("Refresh paired devices (⌘R)")
+            .accessibilityLabel("Refresh paired devices")
+        } else {
+            legacyRefreshButton(icon: icon)
+        }
+        #else
+        legacyRefreshButton(icon: icon)
+        #endif
+    }
+
+    private func legacyRefreshButton<Content: View>(icon: Content) -> some View {
+        Button(action: triggerRefresh) {
+            icon
+        }
+        .buttonStyle(HoverIconButtonStyle(size: 28, cornerRadius: 8))
+        .focusEffectDisabled()
+        .help("Refresh paired devices (⌘R)")
+        .accessibilityLabel("Refresh paired devices")
+    }
+
+    @ViewBuilder
+    private func settingsIconButton(useLiquidGlass: Bool) -> some View {
+        let icon = Image(systemName: navigation.showingSettings ? "chevron.left" : "gearshape")
+            .font(.system(size: navigation.showingSettings ? 12.5 : 13, weight: navigation.showingSettings ? .semibold : .medium))
+            .contentTransition(.symbolEffect(.replace))
+            .overlay(alignment: .topTrailing) {
+                if updater.hasAvailableUpdate && !navigation.showingSettings {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                        .offset(x: 2, y: -1)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: 28, height: 28)
+            .foregroundStyle(Color.primary)
+            .contentShape(Circle())
+
+        #if compiler(>=6.2)
+        if useLiquidGlass, #available(macOS 26.0, *) {
+            Button(action: toggleSettings) {
+                icon
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+            .buttonStyle(TactilePressButtonStyle(pressedScale: 0.93))
+            .focusEffectDisabled()
+            .help(navigation.showingSettings ? "Back to Controls (⌘,)" : "Settings (⌘,)")
+            .accessibilityLabel(navigation.showingSettings ? "Back to Controls" : "Settings")
+        } else {
+            legacySettingsButton(icon: icon)
+        }
+        #else
+        legacySettingsButton(icon: icon)
+        #endif
+    }
+
+    private func legacySettingsButton<Content: View>(icon: Content) -> some View {
+        Button(action: toggleSettings) {
+            icon
+        }
+        .buttonStyle(HoverIconButtonStyle(size: 28, cornerRadius: 8))
+        .focusEffectDisabled()
+        .help(navigation.showingSettings ? "Back to Controls (⌘,)" : "Settings (⌘,)")
+        .accessibilityLabel(navigation.showingSettings ? "Back to Controls" : "Settings")
     }
 
     // MARK: - Footer Bar
@@ -228,7 +366,8 @@ public struct MenuBarPopoverView: View {
             if !navigation.showingSettings,
                bluetooth.isBluetoothPoweredOn,
                let device = bluetooth.selectedDevice,
-               device.isConnected {
+               device.isConnected,
+               device.capabilities.supportsNoiseControl {
                 Button("") { bluetooth.setNoiseControl(mode: .noiseCanceling, for: device.id) }
                     .keyboardShortcut("1", modifiers: [])
                 Button("") { bluetooth.setNoiseControl(mode: .ambientSound, for: device.id) }
@@ -264,16 +403,25 @@ public struct MenuBarPopoverView: View {
     // MARK: - Actions
 
     private func triggerRefresh() {
+        SonyBarHaptics.tap()
+        refreshBounceCount &+= 1
         bluetooth.refreshPairedDevices(announceNewlyConnected: false)
         bluetooth.pollAllConnectedDevices()
         systemAudio.refresh()
     }
 
     private func toggleSettings() {
+        SonyBarHaptics.tap()
         if !navigation.showingSettings && updater.hasAvailableUpdate {
             navigation.selectedSettingsTab = .updates
         }
-        navigation.showingSettings.toggle()
+        if reduceMotion {
+            navigation.showingSettings.toggle()
+        } else {
+            withAnimation(SonyBarTheme.liquidSpring) {
+                navigation.showingSettings.toggle()
+            }
+        }
     }
 
     private func openBluetoothSettings() {
@@ -320,7 +468,7 @@ private struct BluetoothOffView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open Bluetooth Settings", action: onOpenBluetoothSettings)
-                    .buttonStyle(.borderedProminent)
+                    .sonyBarGlassButton(prominent: true)
                     .controlSize(.small)
             }
             .frame(maxWidth: .infinity)
@@ -348,7 +496,7 @@ private struct DisconnectedCardView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Connect Now", action: onConnect)
-                    .buttonStyle(.borderedProminent)
+                    .sonyBarGlassButton(prominent: true)
                     .controlSize(.small)
             }
             .frame(maxWidth: .infinity)
@@ -375,7 +523,7 @@ private struct EmptyDevicesView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open Bluetooth Settings", action: onOpenBluetoothSettings)
-                    .buttonStyle(.borderedProminent)
+                    .sonyBarGlassButton(prominent: true)
                     .controlSize(.small)
             }
             .frame(maxWidth: .infinity)

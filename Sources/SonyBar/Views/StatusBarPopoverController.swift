@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import QuartzCore
 
 /// Shared navigation state for the inline popover views.
 @MainActor
@@ -9,6 +10,19 @@ public final class PopoverNavigationState: ObservableObject {
     @Published public var selectedSettingsTab: SettingsTab = .general
 
     public init() {}
+}
+
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+struct StatusItemPresentation: Equatable, Sendable {
+    let isVisible: Bool
+    let isConnected: Bool
+    let symbolName: String
+    let batteryText: String?
+    let isCharging: Bool
+    let style: MenuBarDisplayStyle
 }
 
 /// Borderless floating panel that can accept keyboard shortcuts without stealing active-app status.
@@ -66,12 +80,7 @@ private struct PopoverRootContainer<Content: View>: View {
     let content: Content
     let onHeightChange: (CGFloat) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: SonyBarTheme.popoverCornerRadius, style: .continuous)
-
         content
             .frame(width: SonyBarTheme.popoverWidth, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
@@ -84,20 +93,6 @@ private struct PopoverRootContainer<Content: View>: View {
             .onPreferenceChange(PopoverHeightPreferenceKey.self) { height in
                 onHeightChange(height)
             }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .clipShape(shape)
-            .overlay {
-                shape
-                    .strokeBorder(borderColor, lineWidth: 0.75)
-                    .allowsHitTesting(false)
-            }
-    }
-
-    private var borderColor: Color {
-        if colorSchemeContrast == .increased {
-            return colorScheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.22)
-        }
-        return colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
     }
 }
 
@@ -119,11 +114,85 @@ final class StatusBarPopoverController: NSObject {
 
     private var statusItem: NSStatusItem?
     private var panel: SonyBarPanel?
-    private var visualEffectView: NSVisualEffectView?
+    private var backdropView: NSView?
+    private var legacyEffectView: NSVisualEffectView?
+    private var scrollView: NSScrollView?
+    private var documentView: FlippedDocumentView?
     private var hostingView: NSHostingView<AnyView>?
 
     private var forceRevealMenuBar: Bool = false
     private var lastMeasuredHeight: CGFloat = 0
+    private var lastPresentation: StatusItemPresentation?
+    private var symbolCache: [String: NSImage] = [:]
+    private var visibilityGeneration: UInt = 0
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    static func makePresentation(
+        devices: [SonyDevice],
+        selectedDeviceID: String?,
+        style: MenuBarDisplayStyle,
+        visibility: MenuBarVisibility,
+        isAnyConnectedDeviceActiveAudioOutput: Bool,
+        forceRevealMenuBar: Bool
+    ) -> StatusItemPresentation {
+        let active: SonyDevice? = {
+            if let id = selectedDeviceID, let match = devices.first(where: { $0.id == id }) {
+                return match
+            }
+            return devices.first(where: { $0.isConnected }) ?? devices.first
+        }()
+
+        let hasConnected = devices.contains(where: { $0.isConnected })
+        let isVisible: Bool
+        switch visibility {
+        case .always:
+            isVisible = true
+        case .whenConnected:
+            isVisible = forceRevealMenuBar || hasConnected
+        case .whenActiveAudioOutput:
+            isVisible = forceRevealMenuBar || (hasConnected && isAnyConnectedDeviceActiveAudioOutput)
+        }
+
+        if let active, active.isConnected {
+            return StatusItemPresentation(
+                isVisible: isVisible,
+                isConnected: true,
+                symbolName: active.formFactor.sfSymbolName,
+                batteryText: active.battery.compactLabel,
+                isCharging: active.battery.isAnyCharging,
+                style: style
+            )
+        }
+
+        return StatusItemPresentation(
+            isVisible: isVisible,
+            isConnected: false,
+            symbolName: "headphones",
+            batteryText: nil,
+            isCharging: false,
+            style: style
+        )
+    }
+
+    static func makePresentation(
+        devices: [SonyDevice],
+        selectedDeviceID: String?,
+        style: MenuBarDisplayStyle,
+        hideIconWhenDisconnected: Bool,
+        forceRevealMenuBar: Bool
+    ) -> StatusItemPresentation {
+        makePresentation(
+            devices: devices,
+            selectedDeviceID: selectedDeviceID,
+            style: style,
+            visibility: hideIconWhenDisconnected ? .whenConnected : .always,
+            isAnyConnectedDeviceActiveAudioOutput: false,
+            forceRevealMenuBar: forceRevealMenuBar
+        )
+    }
 
     init(
         bluetooth: BluetoothManager,
@@ -160,7 +229,7 @@ final class StatusBarPopoverController: NSObject {
     }
 
     func tearDown() {
-        closePopover()
+        closePopover(animated: false)
         monitors.clear()
         cancellables.removeAll()
         if let statusItem {
@@ -168,7 +237,10 @@ final class StatusBarPopoverController: NSObject {
             self.statusItem = nil
         }
         panel = nil
-        visualEffectView = nil
+        backdropView = nil
+        legacyEffectView = nil
+        scrollView = nil
+        documentView = nil
         hostingView = nil
     }
 
@@ -215,16 +287,46 @@ final class StatusBarPopoverController: NSObject {
         containerView.layer?.isOpaque = false
         panel.contentView = containerView
 
-        let effectView = NSVisualEffectView(frame: initialBounds)
-        effectView.material = .popover
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = SonyBarTheme.popoverCornerRadius
-        effectView.layer?.cornerCurve = .continuous
-        effectView.layer?.masksToBounds = true
-        effectView.autoresizingMask = [.width, .height]
+        let scroll = NSScrollView(frame: initialBounds)
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasHorizontalScroller = false
+        scroll.hasVerticalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = SonyBarTheme.popoverCornerRadius
+        scroll.layer?.cornerCurve = .continuous
+        scroll.layer?.masksToBounds = true
+        scroll.autoresizingMask = [.width, .height]
+
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: initialBounds)
+            glassView.style = .regular
+            glassView.cornerRadius = SonyBarTheme.popoverCornerRadius
+            glassView.autoresizingMask = [.width, .height]
+            glassView.contentView = scroll
+            containerView.addSubview(glassView)
+            self.backdropView = glassView
+            self.legacyEffectView = nil
+        } else {
+            let effectView = makeLegacyEffectView(frame: initialBounds)
+            effectView.addSubview(scroll)
+            containerView.addSubview(effectView)
+            self.backdropView = effectView
+            self.legacyEffectView = effectView
+        }
+        #else
+        let effectView = makeLegacyEffectView(frame: initialBounds)
+        effectView.addSubview(scroll)
         containerView.addSubview(effectView)
+        self.backdropView = effectView
+        self.legacyEffectView = effectView
+        #endif
+
+        let document = FlippedDocumentView(frame: initialBounds)
+        scroll.documentView = document
 
         let rootView = PopoverRootContainer(
             content: MenuBarPopoverView(
@@ -252,40 +354,111 @@ final class StatusBarPopoverController: NSObject {
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.layer?.isOpaque = false
-        hosting.autoresizingMask = [.width, .height]
-        effectView.addSubview(hosting)
+        hosting.autoresizingMask = []
+        document.addSubview(hosting)
 
         self.panel = panel
-        self.visualEffectView = effectView
+        self.scrollView = scroll
+        self.documentView = document
         self.hostingView = hosting
+        updateLegacyBorderColor()
+    }
+
+    private func makeLegacyEffectView(frame: NSRect) -> NSVisualEffectView {
+        let effectView = NSVisualEffectView(frame: frame)
+        effectView.material = .popover
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = SonyBarTheme.popoverCornerRadius
+        effectView.layer?.cornerCurve = .continuous
+        effectView.layer?.masksToBounds = true
+        effectView.autoresizingMask = [.width, .height]
+        return effectView
+    }
+
+    private func updateLegacyBorderColor() {
+        guard let effectView = legacyEffectView, let panel else { return }
+        let isDark = panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let borderColor: NSColor
+        if highContrast {
+            borderColor = isDark ? .white.withAlphaComponent(0.28) : .black.withAlphaComponent(0.22)
+        } else {
+            borderColor = isDark ? .white.withAlphaComponent(0.14) : .black.withAlphaComponent(0.08)
+        }
+        effectView.layer?.borderWidth = 0.75
+        effectView.layer?.borderColor = borderColor.cgColor
+    }
+
+    private func scrollToTop() {
+        guard let scrollView else { return }
+        let clipView = scrollView.contentView
+        clipView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    private func isAnyConnectedDeviceActiveAudioOutput(
+        devices: [SonyDevice],
+        outputName: String,
+        outputUID: String
+    ) -> Bool {
+        devices.contains { device in
+            device.isConnected && AudioDeviceMatcher.matches(
+                targetName: device.name,
+                targetBluetoothAddress: device.id,
+                candidateName: outputName,
+                candidateUID: outputUID
+            ) != nil
+        }
     }
 
     private func bindState() {
-        bluetooth.$devices
+        let bluetoothStream = Publishers.CombineLatest(bluetooth.$devices, bluetooth.$selectedDeviceID)
+        let settingsStream = Publishers.CombineLatest(settings.$menuBarDisplayStyle, settings.$menuBarVisibility)
+        let audioStream = Publishers.CombineLatest(systemAudio.$currentOutputDeviceName, systemAudio.$currentOutputDeviceUID)
+
+        Publishers.CombineLatest3(bluetoothStream, settingsStream, audioStream)
+            .map { [weak self] btState, settingsState, audioState in
+                let (devices, selectedDeviceID) = btState
+                let (style, visibility) = settingsState
+                let (outputName, outputUID) = audioState
+                let isActiveOutput = self?.isAnyConnectedDeviceActiveAudioOutput(
+                    devices: devices,
+                    outputName: outputName,
+                    outputUID: outputUID
+                ) ?? false
+                return Self.makePresentation(
+                    devices: devices,
+                    selectedDeviceID: selectedDeviceID,
+                    style: style,
+                    visibility: visibility,
+                    isAnyConnectedDeviceActiveAudioOutput: isActiveOutput,
+                    forceRevealMenuBar: self?.forceRevealMenuBar ?? false
+                )
+            }
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.refreshStatusItem()
+            .sink { [weak self] presentation in
+                self?.applyStatusItem(presentation)
             }
             .store(in: &cancellables)
 
-        bluetooth.$selectedDeviceID
+        Publishers.CombineLatest(navigation.$showingSettings, navigation.$selectedSettingsTab)
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.refreshStatusItem()
-            }
-            .store(in: &cancellables)
-
-        settings.$menuBarDisplayStyle
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.refreshStatusItem()
-            }
-            .store(in: &cancellables)
-
-        settings.$hideIconWhenDisconnected
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.refreshStatusItem()
+            .sink { [weak self] _, _ in
+                guard let self else { return }
+                self.scrollToTop()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.panel?.isVisible == true else { return }
+                    self.scrollToTop()
+                    let measured = self.hostingView?.fittingSize.height ?? 0
+                    let target = measured > 40 ? measured : self.lastMeasuredHeight
+                    if target > 0 {
+                        self.positionAndResizePanel(targetHeight: target, animated: !self.reduceMotion)
+                    }
+                }
             }
             .store(in: &cancellables)
     }
@@ -293,28 +466,44 @@ final class StatusBarPopoverController: NSObject {
     // MARK: - Status Item Rendering
 
     private func refreshStatusItem() {
+        let isActiveOutput = isAnyConnectedDeviceActiveAudioOutput(
+            devices: bluetooth.devices,
+            outputName: systemAudio.currentOutputDeviceName,
+            outputUID: systemAudio.currentOutputDeviceUID
+        )
+        let presentation = Self.makePresentation(
+            devices: bluetooth.devices,
+            selectedDeviceID: bluetooth.selectedDeviceID,
+            style: settings.menuBarDisplayStyle,
+            visibility: settings.menuBarVisibility,
+            isAnyConnectedDeviceActiveAudioOutput: isActiveOutput,
+            forceRevealMenuBar: forceRevealMenuBar
+        )
+        applyStatusItem(presentation)
+    }
+
+    private func applyStatusItem(_ presentation: StatusItemPresentation) {
         guard let item = statusItem else { return }
-        let shouldBeVisible = forceRevealMenuBar
-            || !settings.hideIconWhenDisconnected
-            || bluetooth.hasConnectedDevice
-        if item.isVisible != shouldBeVisible {
-            item.isVisible = shouldBeVisible
+        guard presentation != lastPresentation else { return }
+        lastPresentation = presentation
+
+        if item.isVisible != presentation.isVisible {
+            item.isVisible = presentation.isVisible
         }
-        if !shouldBeVisible {
-            closePopover()
+        if !presentation.isVisible {
+            closePopover(animated: false)
         }
 
         guard let button = item.button else { return }
 
-        if let active = bluetooth.selectedDevice, active.isConnected {
-            let symbolName = active.formFactor.sfSymbolName
-            let iconImage = templateSymbol(symbolName, pointSize: 13.5, weight: .medium)
-            let batteryText = active.battery.compactLabel
-            let isCharging = active.battery.isAnyCharging
+        if presentation.isConnected {
+            let iconImage = templateSymbol(presentation.symbolName, pointSize: 13.5, weight: .medium)
+            let batteryText = presentation.batteryText
+            let isCharging = presentation.isCharging
 
             button.alphaValue = 1.0
 
-            switch settings.menuBarDisplayStyle {
+            switch presentation.style {
             case .iconAndBattery:
                 button.image = iconImage
                 if let batteryText {
@@ -350,9 +539,16 @@ final class StatusBarPopoverController: NSObject {
     }
 
     private func templateSymbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight) -> NSImage? {
+        let key = "\(name)|\(pointSize)|\(weight.rawValue)"
+        if let cached = symbolCache[key] {
+            return cached
+        }
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         let image = NSImage(systemSymbolName: name, accessibilityDescription: "SonyBar")?.withSymbolConfiguration(config)
         image?.isTemplate = true
+        if let image {
+            symbolCache[key] = image
+        }
         return image
     }
 
@@ -393,8 +589,7 @@ final class StatusBarPopoverController: NSObject {
     }
 
     private func showContextMenu(anchorButton: NSStatusBarButton) {
-        guard let item = statusItem else { return }
-        closePopover()
+        closePopover(animated: false)
 
         let menu = NSMenu()
 
@@ -412,9 +607,7 @@ final class StatusBarPopoverController: NSObject {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        item.menu = menu
-        anchorButton.performClick(nil)
-        item.menu = nil
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorButton.bounds.maxY + 4), in: anchorButton)
     }
 
     @objc private func handleContextRefresh() {
@@ -438,20 +631,38 @@ final class StatusBarPopoverController: NSObject {
     func openPopover() {
         guard let panel, let button = statusItem?.button else { return }
 
+        visibilityGeneration &+= 1
         systemAudio.refresh()
-
-        if let hostingView {
-            hostingView.frame = NSRect(x: 0, y: 0, width: SonyBarTheme.popoverWidth, height: 1000)
-            hostingView.layoutSubtreeIfNeeded()
-        }
+        updateLegacyBorderColor()
+        hostingView?.layoutSubtreeIfNeeded()
 
         let measured = hostingView?.fittingSize.height ?? 0
-        let initialHeight = measured > 40 ? measured : (lastMeasuredHeight > 0 ? lastMeasuredHeight : 280)
-        positionAndResizePanel(targetHeight: initialHeight)
+        let initialHeight = measured > 40 ? measured : (lastMeasuredHeight > 40 ? lastMeasuredHeight : 280)
+        positionAndResizePanel(targetHeight: initialHeight, animated: false)
+        scrollToTop()
 
         NSApp.activate()
-        panel.makeKeyAndOrderFront(nil)
-        panel.invalidateShadow()
+        if !reduceMotion {
+            let targetOrigin = panel.frame.origin
+            panel.alphaValue = 0
+            panel.setFrameOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y + 8))
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(nil)
+            panel.invalidateShadow()
+
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                context.allowsImplicitAnimation = true
+                panel.animator().alphaValue = 1
+                panel.animator().setFrameOrigin(targetOrigin)
+            }
+        } else {
+            panel.alphaValue = 1
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(nil)
+            panel.invalidateShadow()
+        }
         button.highlight(true)
 
         installDismissMonitors()
@@ -461,14 +672,43 @@ final class StatusBarPopoverController: NSObject {
             let settled = self.lastMeasuredHeight > 0
                 ? self.lastMeasuredHeight
                 : (self.hostingView?.fittingSize.height ?? initialHeight)
-            self.positionAndResizePanel(targetHeight: settled)
+            self.positionAndResizePanel(targetHeight: settled, animated: !self.reduceMotion)
+            self.scrollToTop()
         }
     }
 
-    func closePopover() {
-        panel?.orderOut(nil)
+    func closePopover(animated: Bool = true) {
+        visibilityGeneration &+= 1
+        let closeGen = visibilityGeneration
         statusItem?.button?.highlight(false)
         monitors.clear()
+
+        let finishClose: () -> Void = { [weak self] in
+            guard let self, self.visibilityGeneration == closeGen else { return }
+            self.panel?.orderOut(nil)
+            self.panel?.alphaValue = 1
+            if self.forceRevealMenuBar {
+                self.forceRevealMenuBar = false
+                self.refreshStatusItem()
+            }
+        }
+
+        if let panel, panel.isVisible, animated, !reduceMotion {
+            let targetOrigin = NSPoint(x: panel.frame.origin.x, y: panel.frame.origin.y + 4)
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.11
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                context.allowsImplicitAnimation = true
+                panel.animator().alphaValue = 0
+                panel.animator().setFrameOrigin(targetOrigin)
+            }, completionHandler: {
+                Task { @MainActor in
+                    finishClose()
+                }
+            })
+        } else {
+            finishClose()
+        }
     }
 
     private func resizePanel(toHeight rawHeight: CGFloat) {
@@ -477,11 +717,11 @@ final class StatusBarPopoverController: NSObject {
         guard let panel, panel.isVisible else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.panel?.isVisible == true else { return }
-            self.positionAndResizePanel(targetHeight: self.lastMeasuredHeight)
+            self.positionAndResizePanel(targetHeight: self.lastMeasuredHeight, animated: !self.reduceMotion)
         }
     }
 
-    private func positionAndResizePanel(targetHeight: CGFloat) {
+    private func positionAndResizePanel(targetHeight: CGFloat, animated: Bool = true) {
         guard let panel,
               let button = statusItem?.button,
               let buttonWindow = button.window else {
@@ -496,8 +736,9 @@ final class StatusBarPopoverController: NSObject {
 
         let width = SonyBarTheme.popoverWidth
         let anchorTopY = min(buttonRectOnScreen.minY - 6, visible.maxY - 6)
-        let maxAllowedHeight = max(220, floor(anchorTopY - visible.minY - 12))
-        let clampedHeight = min(max(120, ceil(targetHeight)), maxAllowedHeight)
+        let maxAllowedHeight = max(240, floor(anchorTopY - visible.minY - 12))
+        let naturalHeight = max(120, ceil(targetHeight))
+        let clampedHeight = min(naturalHeight, maxAllowedHeight)
 
         let centeredX = buttonRectOnScreen.midX - width / 2
         let clampedX = min(max(centeredX, visible.minX + 8), visible.maxX - width - 8)
@@ -511,12 +752,35 @@ final class StatusBarPopoverController: NSObject {
             || abs(current.size.height - newFrame.size.height) >= 0.5
 
         if changed {
-            panel.setFrame(newFrame, display: true)
             let contentBounds = NSRect(origin: .zero, size: newFrame.size)
-            panel.contentView?.frame = contentBounds
-            visualEffectView?.frame = contentBounds
-            hostingView?.frame = contentBounds
-            panel.invalidateShadow()
+            if animated && panel.isVisible && !reduceMotion {
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.22
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                    context.allowsImplicitAnimation = true
+                    panel.animator().setFrame(newFrame, display: true)
+                    panel.contentView?.frame = contentBounds
+                    backdropView?.frame = contentBounds
+                    scrollView?.frame = contentBounds
+                }, completionHandler: {
+                    Task { @MainActor [weak self] in
+                        self?.panel?.invalidateShadow()
+                    }
+                })
+            } else {
+                panel.setFrame(newFrame, display: true)
+                panel.contentView?.frame = contentBounds
+                backdropView?.frame = contentBounds
+                scrollView?.frame = contentBounds
+                panel.invalidateShadow()
+            }
+        }
+
+        documentView?.frame = NSRect(x: 0, y: 0, width: width, height: max(naturalHeight, clampedHeight))
+        hostingView?.frame = NSRect(x: 0, y: 0, width: width, height: naturalHeight)
+        scrollView?.hasVerticalScroller = naturalHeight > clampedHeight
+        if naturalHeight <= clampedHeight {
+            scrollToTop()
         }
     }
 

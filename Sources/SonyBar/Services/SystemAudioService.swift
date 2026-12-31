@@ -3,12 +3,99 @@ import Combine
 import CoreAudio
 import AudioToolbox
 
+/// Matches Bluetooth headphones to CoreAudio output devices, preferring Bluetooth MAC UID over name.
+public enum AudioDeviceMatcher {
+    private static let genericNames: Set<String> = [
+        "sony",
+        "headphones",
+        "headset",
+        "earbuds",
+        "bluetooth",
+        "audio",
+        "stereo",
+        "hands-free",
+        "handsfree",
+        "wireless",
+        "pixel buds"
+    ]
+
+    public static func normalizeMAC(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    public static func normalizeName(_ raw: String) -> String {
+        raw.lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    /// Returns match priority (lower is better): `0` exact Bluetooth MAC in UID, `1` exact name,
+    /// `2` whole-phrase containment, or `nil` when not matching.
+    public static func matches(
+        targetName: String,
+        targetBluetoothAddress: String?,
+        candidateName: String,
+        candidateUID: String?
+    ) -> Int? {
+        if let rawAddress = targetBluetoothAddress, let rawUID = candidateUID {
+            let mac = normalizeMAC(rawAddress)
+            let uid = normalizeMAC(rawUID)
+            if mac.count == 12 && mac.allSatisfy(\.isHexDigit) && uid.contains(mac) {
+                return 0
+            }
+        }
+
+        let target = normalizeName(targetName)
+        let candidate = normalizeName(candidateName)
+        guard !target.isEmpty, !candidate.isEmpty else { return nil }
+
+        if target == candidate {
+            return 1
+        }
+
+        let shorter = target.count <= candidate.count ? target : candidate
+        let longer = target.count <= candidate.count ? candidate : target
+        guard shorter.count >= 6, !genericNames.contains(shorter) else { return nil }
+        return containsWholePhrase(longer, phrase: shorter) ? 2 : nil
+    }
+
+    private static func containsWholePhrase(_ haystack: String, phrase: String) -> Bool {
+        var searchStart = haystack.startIndex
+        while let range = haystack.range(of: phrase, range: searchStart..<haystack.endIndex) {
+            let beforeOK: Bool
+            if range.lowerBound == haystack.startIndex {
+                beforeOK = true
+            } else {
+                let prev = haystack[haystack.index(before: range.lowerBound)]
+                beforeOK = !prev.isLetter && !prev.isNumber
+            }
+
+            let afterOK: Bool
+            if range.upperBound == haystack.endIndex {
+                afterOK = true
+            } else {
+                let next = haystack[range.upperBound]
+                afterOK = !next.isLetter && !next.isNumber
+            }
+
+            if beforeOK && afterOK { return true }
+            searchStart = range.upperBound
+        }
+        return false
+    }
+}
+
 /// Native macOS CoreAudio output volume, mute, device routing, and live listener controller (0...100%).
 @MainActor
 public final class SystemAudioService: ObservableObject {
     @Published public var outputVolume: Double = 50
     @Published public var isMuted: Bool = false
     @Published public private(set) var currentOutputDeviceName: String = ""
+    @Published public private(set) var currentOutputDeviceUID: String = ""
 
     private let listenerState = ListenerState()
     private var isUpdatingFromCoreAudio = false
@@ -133,12 +220,20 @@ public final class SystemAudioService: ObservableObject {
             if !currentOutputDeviceName.isEmpty {
                 currentOutputDeviceName = ""
             }
+            if !currentOutputDeviceUID.isEmpty {
+                currentOutputDeviceUID = ""
+            }
             return
         }
 
         let newName = deviceName(for: deviceID) ?? ""
         if currentOutputDeviceName != newName {
             currentOutputDeviceName = newName
+        }
+
+        let newUID = deviceUID(for: deviceID) ?? ""
+        if currentOutputDeviceUID != newUID {
+            currentOutputDeviceUID = newUID
         }
 
         isUpdatingFromCoreAudio = true
@@ -201,37 +296,39 @@ public final class SystemAudioService: ObservableObject {
         }
     }
 
-    public func isCurrentOutput(matchingDeviceName name: String) -> Bool {
-        let target = Self.normalizeDeviceName(name)
-        let current = Self.normalizeDeviceName(currentOutputDeviceName)
-        guard !target.isEmpty, !current.isEmpty else { return false }
-        return current.contains(target) || target.contains(current)
+    public func isCurrentOutput(matchingDeviceName name: String, bluetoothAddress: String? = nil) -> Bool {
+        AudioDeviceMatcher.matches(
+            targetName: name,
+            targetBluetoothAddress: bluetoothAddress,
+            candidateName: currentOutputDeviceName,
+            candidateUID: currentOutputDeviceUID
+        ) != nil
     }
 
     @discardableResult
-    public func routeOutput(matchingDeviceName name: String) -> Bool {
-        let target = Self.normalizeDeviceName(name)
-        guard !target.isEmpty else { return false }
-
+    public func routeOutput(matchingDeviceName name: String, bluetoothAddress: String? = nil) -> Bool {
         let outputDevices = allDeviceIDs().filter { hasOutputStreams(deviceID: $0) }
-        var exactMatch: AudioDeviceID?
-        var containmentMatch: AudioDeviceID?
+        var bestMatch: (deviceID: AudioDeviceID, priority: Int)?
 
         for deviceID in outputDevices {
-            guard let candidateName = deviceName(for: deviceID) else { continue }
-            let normalizedCandidate = Self.normalizeDeviceName(candidateName)
-            guard !normalizedCandidate.isEmpty else { continue }
+            let candidateName = deviceName(for: deviceID) ?? ""
+            let candidateUID = deviceUID(for: deviceID)
+            guard let priority = AudioDeviceMatcher.matches(
+                targetName: name,
+                targetBluetoothAddress: bluetoothAddress,
+                candidateName: candidateName,
+                candidateUID: candidateUID
+            ) else { continue }
 
-            if normalizedCandidate == target {
-                exactMatch = deviceID
-                break
-            }
-            if containmentMatch == nil && (normalizedCandidate.contains(target) || target.contains(normalizedCandidate)) {
-                containmentMatch = deviceID
+            if bestMatch == nil || priority < bestMatch!.priority {
+                bestMatch = (deviceID, priority)
+                if priority == 0 {
+                    break
+                }
             }
         }
 
-        guard let selectedID = exactMatch ?? containmentMatch else { return false }
+        guard let selectedID = bestMatch?.deviceID else { return false }
 
         if defaultOutputDeviceID() == selectedID {
             refresh()
@@ -386,12 +483,6 @@ public final class SystemAudioService: ObservableObject {
 
     // MARK: - CoreAudio Helpers
 
-    private static func normalizeDeviceName(_ raw: String) -> String {
-        raw.lowercased()
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-    }
-
     private func defaultOutputDeviceID() -> AudioDeviceID? {
         var deviceID = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
@@ -444,20 +535,28 @@ public final class SystemAudioService: ObservableObject {
     }
 
     private func deviceName(for deviceID: AudioDeviceID) -> String? {
+        stringProperty(deviceID: deviceID, selector: kAudioObjectPropertyName)
+    }
+
+    private func deviceUID(for deviceID: AudioDeviceID) -> String? {
+        stringProperty(deviceID: deviceID, selector: kAudioDevicePropertyDeviceUID)
+    }
+
+    private func stringProperty(deviceID: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioObjectPropertyName,
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
         guard AudioObjectHasProperty(deviceID, &address) else { return nil }
 
-        var cfName: Unmanaged<CFString>?
+        var cfString: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        let status = withUnsafeMutablePointer(to: &cfName) { pointer in
+        let status = withUnsafeMutablePointer(to: &cfString) { pointer in
             AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, UnsafeMutableRawPointer(pointer))
         }
-        guard status == noErr, let name = cfName?.takeRetainedValue() else { return nil }
-        return name as String
+        guard status == noErr, let value = cfString?.takeRetainedValue() else { return nil }
+        return value as String
     }
 
     private func getVolume(deviceID: AudioDeviceID) -> Float32? {

@@ -3,18 +3,74 @@ import AppKit
 
 // MARK: - Theme Constants
 
-/// Shared layout and motion metrics matching SonyBar's frosted rounded menu bar popover aesthetic.
+/// Shared layout, concentric radii, and spring physics for SonyBar's macOS Liquid Glass popover.
 public enum SonyBarTheme {
     public static let popoverWidth: CGFloat = 348
-    public static let popoverCornerRadius: CGFloat = 16
-    public static let cardCornerRadius: CGFloat = 12
-    public static let innerCornerRadius: CGFloat = 9
-    public static let snappySpring: Animation = .snappy(duration: 0.2)
+
+    public static var popoverCornerRadius: CGFloat {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) { return 20 }
+        #endif
+        return 16
+    }
+
+    public static var cardCornerRadius: CGFloat {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) { return 14 }
+        #endif
+        return 12
+    }
+
+    public static let innerCornerRadius: CGFloat = 10
+
+    public static let snappySpring: Animation = .spring(response: 0.26, dampingFraction: 0.84)
+    public static let interactiveSpring: Animation = .spring(response: 0.22, dampingFraction: 0.78)
+    public static let liquidSpring: Animation = .spring(response: 0.32, dampingFraction: 0.84)
+}
+
+// MARK: - Native Haptics
+
+/// Lightweight macOS Force Touch trackpad haptic performer for tactile control snaps.
+public enum SonyBarHaptics {
+    public static func tap() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+    }
+
+    public static func selection() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+}
+
+// MARK: - Adaptive Liquid Glass Button Modifier
+
+extension View {
+    @ViewBuilder
+    public func sonyBarGlassButton(prominent: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            if prominent {
+                self.buttonStyle(.glassProminent)
+            } else {
+                self.buttonStyle(.glass)
+            }
+        } else if prominent {
+            self.buttonStyle(.borderedProminent)
+        } else {
+            self.buttonStyle(.bordered)
+        }
+        #else
+        if prominent {
+            self.buttonStyle(.borderedProminent)
+        } else {
+            self.buttonStyle(.bordered)
+        }
+        #endif
+    }
 }
 
 // MARK: - Card Container
 
-/// Soft rounded card container with `.standard` and `.elevated` prominence levels for clean visual hierarchy.
+/// Translucent Control Center–style platter with delicate top-to-bottom specular rim lighting.
 public struct SonyBarCard<Content: View>: View {
     public enum Prominence: Sendable {
         case standard
@@ -26,6 +82,7 @@ public struct SonyBarCard<Content: View>: View {
     private let cornerRadius: CGFloat
     private let content: Content
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     public init(
@@ -41,6 +98,16 @@ public struct SonyBarCard<Content: View>: View {
     }
 
     private var fillColor: Color {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            switch prominence {
+            case .elevated:
+                return Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.34 : 0.56)
+            case .standard:
+                return Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.042)
+            }
+        }
+        #endif
         switch prominence {
         case .elevated:
             return Color(nsColor: .controlBackgroundColor).opacity(0.68)
@@ -49,13 +116,25 @@ public struct SonyBarCard<Content: View>: View {
         }
     }
 
-    private var borderColor: Color {
-        switch prominence {
-        case .elevated:
-            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.22 : 0.10)
-        case .standard:
-            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.18 : 0.08)
-        }
+    private var specularBorderGradient: LinearGradient {
+        let isIncreased = (colorSchemeContrast == .increased)
+        let topOpacity: Double = {
+            if isIncreased { return colorScheme == .dark ? 0.38 : 0.42 }
+            if prominence == .elevated { return colorScheme == .dark ? 0.24 : 0.75 }
+            return colorScheme == .dark ? 0.14 : 0.50
+        }()
+        let bottomOpacity: Double = {
+            if isIncreased { return 0.20 }
+            return colorScheme == .dark ? 0.06 : 0.08
+        }()
+        let topColor = colorScheme == .dark ? Color.white.opacity(topOpacity) : Color.white.opacity(topOpacity)
+        let bottomColor = Color.primary.opacity(bottomOpacity)
+
+        return LinearGradient(
+            colors: [topColor, bottomColor],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     public var body: some View {
@@ -68,15 +147,15 @@ public struct SonyBarCard<Content: View>: View {
                 shape
                     .fill(fillColor)
                     .shadow(
-                        color: prominence == .elevated ? Color.black.opacity(0.07) : .clear,
-                        radius: prominence == .elevated ? 4 : 0,
+                        color: prominence == .elevated ? Color.black.opacity(colorScheme == .dark ? 0.18 : 0.06) : .clear,
+                        radius: prominence == .elevated ? 6 : 0,
                         x: 0,
-                        y: prominence == .elevated ? 1 : 0
+                        y: prominence == .elevated ? 2 : 0
                     )
             }
             .overlay {
                 shape
-                    .strokeBorder(borderColor, lineWidth: 0.5)
+                    .strokeBorder(specularBorderGradient, lineWidth: 0.75)
                     .allowsHitTesting(false)
             }
     }
@@ -105,10 +184,17 @@ public struct AlignedToggleRow: View {
     public var body: some View {
         HStack(spacing: 8) {
             if let systemImage {
-                Label(title, systemImage: systemImage)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
+                HStack(spacing: 7) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 16, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                }
             } else {
                 Text(title)
                     .font(.system(size: 12))
@@ -118,24 +204,38 @@ public struct AlignedToggleRow: View {
 
             Spacer(minLength: 8)
 
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .accessibilityLabel(title)
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { isOn },
+                    set: { newValue in
+                        if newValue != isOn {
+                            SonyBarHaptics.tap()
+                        }
+                        isOn = newValue
+                    }
+                )
+            )
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .focusEffectDisabled()
+            .accessibilityLabel(title)
         }
-        .frame(minHeight: 20)
+        .frame(minHeight: 22)
     }
 }
 
-// MARK: - Continuous Segmented Bar
+// MARK: - Liquid Glass Sliding Segmented Bar
 
-/// Soft continuous rounded segmented bar that replaces macOS's boxy stock dark-mode segmented control.
+/// Rounded sliding segmented bar with matched-geometry Liquid Glass lens on macOS 26+.
 public struct PopoverSegmentedBar<Item: Hashable & Identifiable>: View {
     private let items: [Item]
     @Binding private var selection: Item
     private let title: (Item) -> String
 
+    @Namespace private var segmentNamespace
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -150,19 +250,35 @@ public struct PopoverSegmentedBar<Item: Hashable & Identifiable>: View {
     }
 
     public var body: some View {
-        let trackShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                segmentedTrack(useLiquidGlass: true)
+            }
+        } else {
+            segmentedTrack(useLiquidGlass: false)
+        }
+        #else
+        segmentedTrack(useLiquidGlass: false)
+        #endif
+    }
 
+    private func segmentedTrack(useLiquidGlass: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(items) { item in
                 let isSelected = selection == item
                 SegmentedBarButton(
                     label: title(item),
                     isSelected: isSelected,
+                    useLiquidGlass: useLiquidGlass,
+                    namespace: segmentNamespace,
                     action: {
+                        guard selection != item else { return }
+                        SonyBarHaptics.selection()
                         if reduceMotion {
                             selection = item
                         } else {
-                            withAnimation(SonyBarTheme.snappySpring) {
+                            withAnimation(SonyBarTheme.liquidSpring) {
                                 selection = item
                             }
                         }
@@ -170,12 +286,12 @@ public struct PopoverSegmentedBar<Item: Hashable & Identifiable>: View {
                 )
             }
         }
-        .padding(2.5)
-        .background(trackShape.fill(Color.primary.opacity(0.065)))
+        .padding(3)
+        .background(Capsule(style: .continuous).fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055)))
         .overlay {
-            trackShape
+            Capsule(style: .continuous)
                 .strokeBorder(
-                    Color.primary.opacity(colorSchemeContrast == .increased ? 0.18 : 0.06),
+                    Color.primary.opacity(colorSchemeContrast == .increased ? 0.20 : 0.06),
                     lineWidth: 0.5
                 )
                 .allowsHitTesting(false)
@@ -186,52 +302,99 @@ public struct PopoverSegmentedBar<Item: Hashable & Identifiable>: View {
 private struct SegmentedBarButton: View {
     let label: String
     let isSelected: Bool
+    let useLiquidGlass: Bool
+    let namespace: Namespace.ID
     let action: () -> Void
 
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var backgroundFill: Color {
-        if isSelected {
-            return Color(nsColor: .controlBackgroundColor).opacity(0.92)
-        }
-        return isHovered ? Color.primary.opacity(0.06) : .clear
-    }
-
     var body: some View {
-        let pillShape = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+        let segmentText = Text(label)
+            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .contentShape(Capsule(style: .continuous))
 
         Button(action: action) {
-            Text(label)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
-                .background {
-                    pillShape
-                        .fill(backgroundFill)
-                        .shadow(
-                            color: isSelected ? Color.black.opacity(0.14) : .clear,
-                            radius: isSelected ? 2 : 0,
-                            x: 0,
-                            y: isSelected ? 1 : 0
-                        )
-                }
-                .contentShape(pillShape)
+            styledSegment(segmentText)
         }
         .buttonStyle(.plain)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        .focusEffectDisabled()
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
         .onHover { hovering in
             isHovered = hovering
         }
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
+
+    @ViewBuilder
+    private func styledSegment<Label: View>(_ segmentText: Label) -> some View {
+        #if compiler(>=6.2)
+        if useLiquidGlass, #available(macOS 26.0, *) {
+            segmentText
+                .background {
+                    if !isSelected && isHovered {
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.055))
+                    }
+                }
+                .glassEffect(
+                    isSelected ? .regular.interactive() : .identity,
+                    in: Capsule(style: .continuous)
+                )
+        } else {
+            segmentText.background { legacyBackground }
+        }
+        #else
+        segmentText.background { legacyBackground }
+        #endif
+    }
+
+    @ViewBuilder
+    private var legacyBackground: some View {
+        if isSelected {
+            Capsule(style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.92))
+                .shadow(color: Color.black.opacity(0.14), radius: 2.5, x: 0, y: 1)
+                .matchedGeometryEffect(id: "activeSegment", in: namespace)
+        } else if isHovered {
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(0.055))
+        }
+    }
 }
 
 // MARK: - Button Styles
 
-/// Subtle hover/press icon button style for top-bar and inline utility icons.
+/// Reusable tactile scale-on-press button style respecting Reduce Motion.
+public struct TactilePressButtonStyle: ButtonStyle {
+    private let pressedScale: CGFloat
+
+    public init(pressedScale: CGFloat = 0.94) {
+        self.pressedScale = pressedScale
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        TactilePressBody(configuration: configuration, pressedScale: pressedScale)
+    }
+}
+
+private struct TactilePressBody: View {
+    let configuration: ButtonStyleConfiguration
+    let pressedScale: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
+            .animation(reduceMotion ? nil : SonyBarTheme.interactiveSpring, value: configuration.isPressed)
+    }
+}
+
+/// Subtle Liquid Glass hover/press icon button style for top-bar and inline utility icons.
 public struct HoverIconButtonStyle: ButtonStyle {
     private let size: CGFloat
     private let cornerRadius: CGFloat
@@ -259,30 +422,55 @@ private struct HoverIconBody: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var backgroundFill: Color {
-        guard isEnabled else { return .clear }
-        if configuration.isPressed { return Color.primary.opacity(0.14) }
-        if isHovered { return Color.primary.opacity(0.085) }
-        return .clear
-    }
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        configuration.label
+        let shape = Circle()
+        let iconLabel = configuration.label
             .frame(width: size, height: size)
             .foregroundStyle(isHovered && isEnabled ? Color.primary : Color.secondary)
-            .background {
-                shape.fill(backgroundFill)
-            }
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.94 : 1.0)
+
+        styledIcon(iconLabel, in: shape)
+            .focusEffectDisabled()
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.92 : 1.0)
             .opacity(isEnabled ? 1.0 : 0.45)
-            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+            .animation(reduceMotion ? nil : SonyBarTheme.interactiveSpring, value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
+    }
+
+    @ViewBuilder
+    private func styledIcon<Label: View>(_ iconLabel: Label, in shape: Circle) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            iconLabel
+                .glassEffect(
+                    isEnabled && (isHovered || configuration.isPressed)
+                        ? .clear.interactive()
+                        : .identity,
+                    in: shape
+                )
+        } else {
+            iconLabel.background {
+                legacyBackground(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+        }
+        #else
+        iconLabel.background {
+            legacyBackground(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        #endif
+    }
+
+    private func legacyBackground(in shape: RoundedRectangle) -> some View {
+        let fill: Color = {
+            guard isEnabled else { return .clear }
+            if configuration.isPressed { return Color.primary.opacity(0.14) }
+            if isHovered { return Color.primary.opacity(0.085) }
+            return .clear
+        }()
+        return shape.fill(fill)
     }
 }
 
@@ -345,11 +533,11 @@ private struct HoverTileBody: View {
                 }
             }
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.98 : 1.0)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.97 : 1.0)
             .opacity(isEnabled ? 1.0 : 0.5)
-            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
-            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: isSelected)
+            .animation(reduceMotion ? nil : SonyBarTheme.interactiveSpring, value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+            .animation(reduceMotion ? nil : SonyBarTheme.liquidSpring, value: isSelected)
             .onHover { hovering in
                 isHovered = hovering
             }

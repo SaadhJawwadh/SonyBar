@@ -1,33 +1,79 @@
 import SwiftUI
 import AppKit
 
+struct VisibleEarbudPills: Equatable, Sendable {
+    let showLeft: Bool
+    let showRight: Bool
+    let showCase: Bool
+    let showSyncingFallback: Bool
+}
+
 public struct DeviceHeaderView: View {
     private let devices: [SonyDevice]
     private let selectedDevice: SonyDevice
     private let isCurrentAudioOutput: Bool
+    private let hiddenDisconnectedDevices: [SonyDevice]
     private let onSelect: (String) -> Void
     private let onConnectToggle: () -> Void
     private let onRetryControl: () -> Void
     private let onRouteAudioHere: () -> Void
+    private let onConnectHiddenDevice: ((String) -> Void)?
 
+    @Namespace private var switcherNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func resolveEarbudPills(
+        battery: BatteryState,
+        isPixelBuds: Bool,
+        leftBudActive: Bool?,
+        rightBudActive: Bool?
+    ) -> VisibleEarbudPills {
+        let showCase = (battery.caseLevel != nil)
+        let showLeft: Bool
+        let showRight: Bool
+        let showSyncingFallback: Bool
+
+        if isPixelBuds,
+           let leftActive = leftBudActive,
+           let rightActive = rightBudActive,
+           (leftActive || rightActive) {
+            showLeft = leftActive
+            showRight = rightActive
+            showSyncingFallback = false
+        } else {
+            showLeft = (battery.leftLevel != nil)
+            showRight = (battery.rightLevel != nil)
+            showSyncingFallback = (!showLeft && !showRight && !showCase)
+        }
+
+        return VisibleEarbudPills(
+            showLeft: showLeft,
+            showRight: showRight,
+            showCase: showCase,
+            showSyncingFallback: showSyncingFallback
+        )
+    }
 
     public init(
         devices: [SonyDevice],
         selectedDevice: SonyDevice,
         isCurrentAudioOutput: Bool,
+        hiddenDisconnectedDevices: [SonyDevice] = [],
         onSelect: @escaping (String) -> Void,
         onConnectToggle: @escaping () -> Void,
         onRetryControl: @escaping () -> Void,
-        onRouteAudioHere: @escaping () -> Void
+        onRouteAudioHere: @escaping () -> Void,
+        onConnectHiddenDevice: ((String) -> Void)? = nil
     ) {
         self.devices = devices
         self.selectedDevice = selectedDevice
         self.isCurrentAudioOutput = isCurrentAudioOutput
+        self.hiddenDisconnectedDevices = hiddenDisconnectedDevices
         self.onSelect = onSelect
         self.onConnectToggle = onConnectToggle
         self.onRetryControl = onRetryControl
         self.onRouteAudioHere = onRouteAudioHere
+        self.onConnectHiddenDevice = onConnectHiddenDevice
     }
 
     public var body: some View {
@@ -35,17 +81,9 @@ public struct DeviceHeaderView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if devices.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(devices) { item in
-                                DeviceSwitcherPill(
-                                    device: item,
-                                    isSelected: item.id == selectedDevice.id,
-                                    action: { onSelect(item.id) }
-                                )
-                            }
-                        }
+                        deviceSwitcherRow
                     }
-                    .frame(height: 26)
+                    .frame(height: 28)
                 }
 
                 heroRow
@@ -95,8 +133,48 @@ public struct DeviceHeaderView: View {
                     }
                 }
             }
-            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: effectiveChannelState)
-            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: isCurrentAudioOutput)
+            .animation(reduceMotion ? nil : SonyBarTheme.liquidSpring, value: effectiveChannelState)
+            .animation(reduceMotion ? nil : SonyBarTheme.liquidSpring, value: isCurrentAudioOutput)
+        }
+    }
+
+    @ViewBuilder
+    private var deviceSwitcherRow: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                switcherPillsHStack(useLiquidGlass: true)
+            }
+        } else {
+            switcherPillsHStack(useLiquidGlass: false)
+        }
+        #else
+        switcherPillsHStack(useLiquidGlass: false)
+        #endif
+    }
+
+    private func switcherPillsHStack(useLiquidGlass: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach(devices) { item in
+                DeviceSwitcherPill(
+                    device: item,
+                    isSelected: item.id == selectedDevice.id,
+                    useLiquidGlass: useLiquidGlass,
+                    namespace: switcherNamespace,
+                    action: {
+                        if item.id != selectedDevice.id {
+                            SonyBarHaptics.selection()
+                        }
+                        if reduceMotion {
+                            onSelect(item.id)
+                        } else {
+                            withAnimation(SonyBarTheme.liquidSpring) {
+                                onSelect(item.id)
+                            }
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -104,15 +182,7 @@ public struct DeviceHeaderView: View {
 
     private var heroRow: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selectedDevice.isConnected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
-                    .frame(width: 42, height: 42)
-                Image(systemName: selectedDevice.formFactor.sfSymbolName)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(selectedDevice.isConnected ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
-            }
+            heroIconBadge
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(selectedDevice.name)
@@ -131,10 +201,72 @@ public struct DeviceHeaderView: View {
 
             Spacer(minLength: 4)
 
-            Button(selectedDevice.isConnected ? "Disconnect" : "Connect", action: onConnectToggle)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            if !hiddenDisconnectedDevices.isEmpty, let onConnectHiddenDevice {
+                Menu {
+                    ForEach(hiddenDisconnectedDevices) { item in
+                        Button {
+                            SonyBarHaptics.tap()
+                            onConnectHiddenDevice(item.id)
+                        } label: {
+                            Label("Connect \(item.name)", systemImage: item.formFactor.sfSymbolName)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Other paired devices")
+                .accessibilityLabel("Other paired devices")
+            }
+
+            Button(selectedDevice.isConnected ? "Disconnect" : "Connect") {
+                SonyBarHaptics.tap()
+                onConnectToggle()
+            }
+            .sonyBarGlassButton()
+            .controlSize(.small)
         }
+    }
+
+    @ViewBuilder
+    private var heroIconBadge: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let symbol = Image(systemName: selectedDevice.formFactor.sfSymbolName)
+            .font(.system(size: 19, weight: .medium))
+            .foregroundStyle(selectedDevice.isConnected ? Color.accentColor : Color.secondary)
+            .symbolEffect(.bounce, value: selectedDevice.isConnected)
+            .accessibilityHidden(true)
+
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            symbol
+                .frame(width: 42, height: 42)
+                .glassEffect(
+                    selectedDevice.isConnected
+                        ? .regular.tint(Color.accentColor.opacity(0.28))
+                        : .regular,
+                    in: shape
+                )
+        } else {
+            ZStack {
+                shape
+                    .fill(selectedDevice.isConnected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
+                    .frame(width: 42, height: 42)
+                symbol
+            }
+        }
+        #else
+        ZStack {
+            shape
+                .fill(selectedDevice.isConnected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
+                .frame(width: 42, height: 42)
+            symbol
+        }
+        #endif
     }
 
     // MARK: - Control Link & Routing Rows
@@ -156,9 +288,12 @@ public struct DeviceHeaderView: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            Button("Retry Link", action: onRetryControl)
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+            Button("Retry Link") {
+                SonyBarHaptics.tap()
+                onRetryControl()
+            }
+            .sonyBarGlassButton()
+            .controlSize(.mini)
         }
     }
 
@@ -175,16 +310,26 @@ public struct DeviceHeaderView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Button("Route Here", action: onRouteAudioHere)
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+            Button("Route Here") {
+                SonyBarHaptics.tap()
+                onRouteAudioHere()
+            }
+            .sonyBarGlassButton()
+            .controlSize(.mini)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: shape)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45), in: shape)
         .overlay {
             shape
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.primary.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.6
+                )
                 .allowsHitTesting(false)
         }
         .accessibilityElement(children: .combine)
@@ -238,15 +383,15 @@ public struct DeviceHeaderView: View {
         guard selectedDevice.isConnected else { return "Disconnected" }
         switch effectiveChannelState {
         case .ready:
-            return "Connected • \(selectedDevice.protocolVersion.rawValue) Ready"
+            return "Ready • \(selectedDevice.protocolVersion.rawValue)"
         case .connecting:
-            return "Connected • Syncing…"
+            return "Syncing…"
         case .retrying(let attempt):
             return "Retrying (\(attempt))…"
         case .failed:
             return "Control link failed"
         case .disconnected:
-            return "Connected • Opening \(selectedDevice.protocolVersion.rawValue)"
+            return "Opening \(selectedDevice.protocolVersion.rawValue)…"
         }
     }
 
@@ -299,6 +444,8 @@ public struct DeviceHeaderView: View {
 private struct DeviceSwitcherPill: View {
     let device: SonyDevice
     let isSelected: Bool
+    let useLiquidGlass: Bool
+    let namespace: Namespace.ID
     let action: () -> Void
 
     @State private var isHovered = false
@@ -322,28 +469,23 @@ private struct DeviceSwitcherPill: View {
         return device.isControlChannelReady || device.controlChannelState == .ready ? .green : .yellow
     }
 
-    private var fillColor: Color {
-        if isSelected {
-            return isHovered ? Color.accentColor.opacity(0.24) : Color.accentColor.opacity(0.18)
-        }
-        return isHovered ? Color.secondary.opacity(0.18) : Color.secondary.opacity(0.12)
-    }
-
     var body: some View {
+        let pillLabel = HStack(spacing: 5) {
+            StatusDot(color: dotColor, size: 6, isPulsing: isPulsing)
+            Text(device.name)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .contentShape(Capsule())
+
         Button(action: action) {
-            HStack(spacing: 5) {
-                StatusDot(color: dotColor, size: 6, isPulsing: isPulsing)
-                Text(device.name)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(fillColor, in: Capsule())
-            .contentShape(Capsule())
+            styledPill(pillLabel)
         }
         .buttonStyle(.plain)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        .focusEffectDisabled()
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
         .onHover { hovering in
             isHovered = hovering
         }
@@ -351,6 +493,40 @@ private struct DeviceSwitcherPill: View {
         .accessibilityLabel(device.name)
         .accessibilityValue(device.isConnected ? "connected" : "disconnected")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    @ViewBuilder
+    private func styledPill<Label: View>(_ pillLabel: Label) -> some View {
+        #if compiler(>=6.2)
+        if useLiquidGlass, #available(macOS 26.0, *) {
+            pillLabel
+                .glassEffect(
+                    isSelected
+                        ? .regular.tint(Color.accentColor.opacity(0.25)).interactive()
+                        : .clear.interactive(),
+                    in: Capsule()
+                )
+                .glassEffectID(device.id, in: namespace)
+        } else {
+            pillLabel.background { legacyBackground }
+        }
+        #else
+        pillLabel.background { legacyBackground }
+        #endif
+    }
+
+    private var legacyBackground: some View {
+        if isSelected {
+            return AnyView(
+                Capsule()
+                    .fill(isHovered ? Color.accentColor.opacity(0.24) : Color.accentColor.opacity(0.18))
+                    .matchedGeometryEffect(id: "activeDevicePill", in: namespace)
+            )
+        }
+        return AnyView(
+            Capsule()
+                .fill(isHovered ? Color.secondary.opacity(0.18) : Color.secondary.opacity(0.12))
+        )
     }
 }
 
@@ -370,30 +546,53 @@ private struct BatteryStatusRow: View {
     var body: some View {
         HStack(spacing: 8) {
             if isEarbudsLayout {
-                BatteryPill(
-                    label: "L",
-                    level: battery.leftLevel,
-                    charging: battery.leftCharging,
-                    emptyText: "—",
-                    isActive: isPixelBuds ? leftBudActive : nil,
-                    fullWidth: true
+                let pills = DeviceHeaderView.resolveEarbudPills(
+                    battery: battery,
+                    isPixelBuds: isPixelBuds,
+                    leftBudActive: leftBudActive,
+                    rightBudActive: rightBudActive
                 )
-                BatteryPill(
-                    label: "R",
-                    level: battery.rightLevel,
-                    charging: battery.rightCharging,
-                    emptyText: "—",
-                    isActive: isPixelBuds ? rightBudActive : nil,
-                    fullWidth: true
-                )
-                BatteryPill(
-                    label: "Case",
-                    level: battery.caseLevel,
-                    charging: battery.caseCharging,
-                    emptyText: isPixelBuds ? "Closed" : "—",
-                    isActive: nil,
-                    fullWidth: true
-                )
+
+                if pills.showLeft {
+                    BatteryPill(
+                        label: "L",
+                        level: battery.leftLevel,
+                        charging: battery.leftCharging,
+                        emptyText: "—",
+                        isActive: isPixelBuds ? leftBudActive : nil,
+                        fullWidth: true
+                    )
+                }
+                if pills.showRight {
+                    BatteryPill(
+                        label: "R",
+                        level: battery.rightLevel,
+                        charging: battery.rightCharging,
+                        emptyText: "—",
+                        isActive: isPixelBuds ? rightBudActive : nil,
+                        fullWidth: true
+                    )
+                }
+                if pills.showCase {
+                    BatteryPill(
+                        label: "Case",
+                        level: battery.caseLevel,
+                        charging: battery.caseCharging,
+                        emptyText: "—",
+                        isActive: nil,
+                        fullWidth: true
+                    )
+                }
+                if pills.showSyncingFallback {
+                    BatteryPill(
+                        label: "Battery",
+                        level: nil,
+                        charging: false,
+                        emptyText: "Syncing…",
+                        isActive: nil,
+                        fullWidth: true
+                    )
+                }
             } else {
                 BatteryPill(
                     label: "Battery",
@@ -459,6 +658,8 @@ private struct BatteryPill: View {
                         .monospacedDigit()
                         .foregroundStyle(tintColor)
                         .lineLimit(1)
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: clampedLevel)
                 } else {
                     Text(emptyText)
                         .font(.system(size: 10.5))
@@ -492,10 +693,17 @@ private struct BatteryPill: View {
         .padding(.top, 6)
         .padding(.bottom, 5)
         .frame(maxWidth: fullWidth ? .infinity : nil)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: shape)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45), in: shape)
         .overlay {
             shape
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.primary.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.6
+                )
                 .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)

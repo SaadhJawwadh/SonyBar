@@ -215,4 +215,45 @@ struct MDRFrameCodecTests {
         let v2OffStc = MDRCommands.setSpeakToChat(enabled: false, modelFamily: .v2Standard, sensitivity: 0x00, timeout: 0x02)
         #expect(v2OffStc == [0xF8, 0x0C, 0x01])
     }
+
+    @Test("Parses connectRetProtocolInfo (0x01) safely")
+    func parseProtocolInfo() {
+        #expect(MDRCommands.parse(payload: [0x01, 0x00, 0x02, 0x01]) == .protocolInfo(major: 2, minor: 1))
+        #expect(MDRCommands.parse(payload: [0x01, 0x00, 0x01]) == nil)
+    }
+
+    @Test("MDRTXQueue preserves FIFO, coalesces setters per subtype, skips GET/init, and evicts overflow")
+    func mdrTXQueueBehavior() {
+        var queue = MDRTXQueue(maxCount: 32)
+        #expect(queue.isEmpty)
+
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.initProtocolInfo()) == 0)
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.setVolume(5)) == 0)
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.setNCASM(mode: .ambientSound, ambientLevel: 4, focusOnVoice: false, modelFamily: .wh1000xm6)) == 0)
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.setVolume(22)) == 0)
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.setNCASM(mode: .ambientSound, ambientLevel: 18, focusOnVoice: true, modelFamily: .wh1000xm6)) == 0)
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.getVolume()) == 0)
+        #expect(queue.enqueue(dataType: .dataMDR, payload: MDRCommands.getVolume()) == 0)
+
+        // Coalesced setVolume and setNCASM remain in original slots; both GET volume calls kept.
+        #expect(queue.count == 5)
+        #expect(queue.dequeue()?.1 == MDRCommands.initProtocolInfo())
+        #expect(queue.dequeue()?.1 == MDRCommands.setVolume(22))
+        #expect(queue.dequeue()?.1 == MDRCommands.setNCASM(mode: .ambientSound, ambientLevel: 18, focusOnVoice: true, modelFamily: .wh1000xm6))
+        #expect(queue.dequeue()?.1 == MDRCommands.getVolume())
+        #expect(queue.dequeue()?.1 == MDRCommands.getVolume())
+        #expect(queue.dequeue() == nil)
+
+        var smallQueue = MDRTXQueue(maxCount: 3)
+        #expect(smallQueue.enqueue(dataType: .dataMDR, payload: [0x00, 0x01]) == 0)
+        #expect(smallQueue.enqueue(dataType: .dataMDR, payload: [0x00, 0x02]) == 0)
+        #expect(smallQueue.enqueue(dataType: .dataMDR, payload: [0x00, 0x03]) == 0)
+        #expect(smallQueue.enqueue(dataType: .dataMDR, payload: [0x00, 0x04]) == 1)
+        #expect(smallQueue.count == 3)
+        #expect(smallQueue.dequeue()?.1 == [0x00, 0x02])
+        #expect(smallQueue.dequeue()?.1 == [0x00, 0x03])
+        #expect(smallQueue.dequeue()?.1 == [0x00, 0x04])
+        smallQueue.removeAll()
+        #expect(smallQueue.isEmpty)
+    }
 }

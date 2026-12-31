@@ -3,7 +3,7 @@ import Foundation
 /// Sony MDR V2 / V1 Command Builders & Response Parsers.
 public enum MDRCommands {
     public enum CommandID: UInt8 {
-        case connectGetProtocolInfo = 0x00, connectGetSupportFunction = 0x06
+        case connectGetProtocolInfo = 0x00, connectRetProtocolInfo = 0x01, connectGetSupportFunction = 0x06
         case batteryV1Get = 0x10, batteryV1Ret = 0x11, batteryV1Ntfy = 0x12
         case batteryV2Get = 0x22, batteryV2Ret = 0x23, batteryV2Ntfy = 0x24
         case eqGet = 0x56, eqRet = 0x57, eqSet = 0x58, eqNtfy = 0x59
@@ -16,6 +16,7 @@ public enum MDRCommands {
     public enum BatteryInquiredType: UInt8 { case single = 0x00, leftRight = 0x01, cradle = 0x02 }
 
     public enum ParsedEvent: Equatable, Sendable {
+        case protocolInfo(major: UInt8, minor: UInt8)
         case singleBattery(level: Int, charging: Bool)
         case dualBattery(left: Int, leftCharging: Bool, right: Int, rightCharging: Bool)
         case cradleBattery(level: Int, charging: Bool)
@@ -107,6 +108,9 @@ public enum MDRCommands {
     public static func parse(payload: [UInt8]) -> ParsedEvent? {
         guard let first = payload.first, let cmd = CommandID(rawValue: first) else { return nil }
         switch cmd {
+        case .connectRetProtocolInfo:
+            guard payload.count >= 4 else { return nil }
+            return .protocolInfo(major: payload[2], minor: payload[3])
         case .batteryV1Ret, .batteryV1Ntfy, .batteryV2Ret, .batteryV2Ntfy:
             guard payload.count >= 4 else { return nil }
             switch payload[1] {
@@ -150,5 +154,55 @@ public enum MDRCommands {
             return .speakToChat(enabled: payload[2] == 0x00, sensitivity: payload.count >= 4 ? payload[3] : nil, timeout: payload.count >= 5 ? payload[4] : nil)
         default: return nil
         }
+    }
+}
+
+/// Bounded FIFO transmit queue that coalesces rapid setter updates sharing the same command ID and subtype.
+public struct MDRTXQueue: Equatable, Sendable {
+    public struct Item: Equatable, Sendable {
+        public let dataType: MDRDataType
+        public let payload: [UInt8]
+
+        public init(dataType: MDRDataType, payload: [UInt8]) {
+            self.dataType = dataType
+            self.payload = payload
+        }
+    }
+
+    public let maxCount: Int
+    private var items: [Item] = []
+
+    public init(maxCount: Int = 32) {
+        self.maxCount = max(1, maxCount)
+    }
+
+    public var isEmpty: Bool { items.isEmpty }
+    public var count: Int { items.count }
+
+    /// Enqueues an outbound payload, returning the number of oldest items evicted due to `maxCount`.
+    @discardableResult
+    public mutating func enqueue(dataType: MDRDataType, payload: [UInt8]) -> Int {
+        let newItem = Item(dataType: dataType, payload: payload)
+        if let key = MDRCommands.coalescingKey(for: payload),
+           let existingIndex = items.firstIndex(where: { MDRCommands.coalescingKey(for: $0.payload) == key }) {
+            items[existingIndex] = newItem
+        } else {
+            items.append(newItem)
+        }
+
+        guard items.count > maxCount else { return 0 }
+        let overflow = items.count - maxCount
+        items.removeFirst(overflow)
+        return overflow
+    }
+
+    public mutating func dequeue() -> (MDRDataType, [UInt8])? {
+        guard !items.isEmpty else { return nil }
+        let next = items.removeFirst()
+        return (next.dataType, next.payload)
+    }
+
+    public mutating func removeAll() {
+        items.removeAll()
     }
 }

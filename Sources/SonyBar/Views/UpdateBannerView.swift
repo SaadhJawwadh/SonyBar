@@ -50,7 +50,7 @@ public struct UpdateBannerView: View {
             case .verifying(let release):
                 progressStatusView(
                     title: "Verifying v\(release.version.description)…",
-                    subtitle: "Checking SHA-256 checksum…"
+                    subtitle: "Verifying Ed25519 signature & SHA-256…"
                 )
             case .installing(let release):
                 progressStatusView(
@@ -115,15 +115,17 @@ public struct UpdateBannerView: View {
 
                     if release.preferredAsset != nil {
                         Button("Update") {
+                            SonyBarHaptics.tap()
                             updater.downloadAndInstall(release)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .sonyBarGlassButton(prominent: true)
                         .controlSize(.mini)
                     } else {
                         Button("View") {
+                            SonyBarHaptics.tap()
                             updater.openReleasePage(release.htmlURL)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .sonyBarGlassButton(prominent: true)
                         .controlSize(.mini)
                     }
                 }
@@ -183,24 +185,27 @@ public struct UpdateBannerView: View {
                     HStack(spacing: 6) {
                         if release.preferredAsset != nil {
                             Button("Update Now") {
+                                SonyBarHaptics.tap()
                                 updater.downloadAndInstall(release)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .sonyBarGlassButton(prominent: true)
                             .controlSize(.small)
                             .frame(maxWidth: .infinity)
                         } else {
                             Button("View Release") {
+                                SonyBarHaptics.tap()
                                 updater.openReleasePage(release.htmlURL)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .sonyBarGlassButton(prominent: true)
                             .controlSize(.small)
                             .frame(maxWidth: .infinity)
                         }
 
                         Button("Skip") {
+                            SonyBarHaptics.tap()
                             updater.skipVersion(release.version)
                         }
-                        .buttonStyle(.bordered)
+                        .sonyBarGlassButton()
                         .controlSize(.small)
                     }
                 }
@@ -250,9 +255,10 @@ public struct UpdateBannerView: View {
                     Spacer(minLength: 4)
 
                     Button("Cancel") {
+                        SonyBarHaptics.tap()
                         updater.cancelDownload()
                     }
-                    .buttonStyle(.bordered)
+                    .sonyBarGlassButton()
                     .controlSize(.mini)
                 }
             }
@@ -303,9 +309,10 @@ public struct UpdateBannerView: View {
                 Spacer(minLength: 4)
 
                 Button("Open") {
+                    SonyBarHaptics.tap()
                     NSWorkspace.shared.open(installerURL)
                 }
-                .buttonStyle(.borderedProminent)
+                .sonyBarGlassButton(prominent: true)
                 .controlSize(style == .compact ? .mini : .small)
             }
         }
@@ -331,23 +338,28 @@ public struct UpdateBannerView: View {
 
                 HStack(spacing: 6) {
                     Button("Retry") {
-                        if let retryRelease = updater.availableRelease {
-                            updater.downloadAndInstall(retryRelease)
-                        } else {
-                            updater.checkForUpdates(userInitiated: true)
-                        }
+                        SonyBarHaptics.tap()
+                        updater.retryLastFailedAction()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .sonyBarGlassButton(prominent: true)
                     .controlSize(.mini)
                     .disabled(updater.state.isUpdateOperationInFlight)
 
                     Button("GitHub") {
+                        SonyBarHaptics.tap()
                         updater.openReleasePage(fallbackURL)
                     }
-                    .buttonStyle(.bordered)
+                    .sonyBarGlassButton()
                     .controlSize(.mini)
 
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
+
+                    Button("Dismiss") {
+                        updater.dismissError()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -365,12 +377,19 @@ public struct UpdateBannerView: View {
         return content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(tint.opacity(0.10), in: shape)
+            .background(tint.opacity(0.11), in: shape)
             .overlay {
                 shape
                     .strokeBorder(
-                        tint.opacity(colorSchemeContrast == .increased ? 0.35 : 0.18),
-                        lineWidth: 0.5
+                        LinearGradient(
+                            colors: [
+                                tint.opacity(colorSchemeContrast == .increased ? 0.48 : 0.30),
+                                tint.opacity(colorSchemeContrast == .increased ? 0.25 : 0.12)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
                     )
                     .allowsHitTesting(false)
             }

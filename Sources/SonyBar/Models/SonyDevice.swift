@@ -25,6 +25,31 @@ public enum SonyModelFamily: String, Codable, Sendable {
     case pixelBuds  // Google Pixel Buds Pro 2 / Pro / A-Series / 2a (Fast Pair RFCOMM)
 }
 
+public struct DeviceCapabilities: Equatable, Sendable {
+    public var supportsNoiseControl: Bool
+    public var supportsFocusOnVoice: Bool
+    public var supportsHeadphoneVolume: Bool
+    public var supportsEQ: Bool
+    public var supportsSpeakToChat: Bool
+    public var supportsDSEE: Bool
+
+    public init(
+        supportsNoiseControl: Bool,
+        supportsFocusOnVoice: Bool,
+        supportsHeadphoneVolume: Bool,
+        supportsEQ: Bool,
+        supportsSpeakToChat: Bool,
+        supportsDSEE: Bool
+    ) {
+        self.supportsNoiseControl = supportsNoiseControl
+        self.supportsFocusOnVoice = supportsFocusOnVoice
+        self.supportsHeadphoneVolume = supportsHeadphoneVolume
+        self.supportsEQ = supportsEQ
+        self.supportsSpeakToChat = supportsSpeakToChat
+        self.supportsDSEE = supportsDSEE
+    }
+}
+
 public enum BatterySource: String, Codable, Sendable {
     case none
     case iokit
@@ -166,6 +191,77 @@ public struct SonyDevice: Identifiable, Equatable, Sendable {
     public var lowBatteryNotified: Bool
 
     public var isPixelBuds: Bool { modelFamily == .pixelBuds }
+
+    public var capabilities: DeviceCapabilities {
+        Self.capabilities(for: name, protocolVersion: protocolVersion, modelFamily: modelFamily)
+    }
+
+    public static func capabilities(
+        for name: String,
+        protocolVersion: MDRProtocolVersion,
+        modelFamily: SonyModelFamily
+    ) -> DeviceCapabilities {
+        if modelFamily == .pixelBuds || protocolVersion == .fastPair {
+            return DeviceCapabilities(
+                supportsNoiseControl: true,
+                supportsFocusOnVoice: false,
+                supportsHeadphoneVolume: false,
+                supportsEQ: false,
+                supportsSpeakToChat: false,
+                supportsDSEE: false
+            )
+        }
+
+        let upper = name.uppercased()
+        let isNoANCModel = upper.contains("WH-CH520") || upper.contains("WF-C500")
+        if isNoANCModel {
+            return DeviceCapabilities(
+                supportsNoiseControl: false,
+                supportsFocusOnVoice: false,
+                supportsHeadphoneVolume: protocolVersion == .v2,
+                supportsEQ: true,
+                supportsSpeakToChat: false,
+                supportsDSEE: true
+            )
+        }
+
+        if modelFamily == .v1Legacy || protocolVersion == .v1 {
+            return DeviceCapabilities(
+                supportsNoiseControl: true,
+                supportsFocusOnVoice: true,
+                supportsHeadphoneVolume: false,
+                supportsEQ: true,
+                supportsSpeakToChat: false,
+                supportsDSEE: true
+            )
+        }
+
+        if modelFamily == .wh1000xm6 {
+            return DeviceCapabilities(
+                supportsNoiseControl: true,
+                supportsFocusOnVoice: true,
+                supportsHeadphoneVolume: true,
+                supportsEQ: false,
+                supportsSpeakToChat: true,
+                supportsDSEE: true
+            )
+        }
+
+        let noSpeakToChatModels = [
+            "WH-CH520", "WH-CH720N",
+            "WF-C500", "WF-C510", "WF-C700N", "WF-C710N",
+            "WF-SP800N", "INZONE BUDS"
+        ]
+        let supportsSpeakToChat = !noSpeakToChatModels.contains { upper.contains($0) }
+        return DeviceCapabilities(
+            supportsNoiseControl: true,
+            supportsFocusOnVoice: true,
+            supportsHeadphoneVolume: true,
+            supportsEQ: true,
+            supportsSpeakToChat: supportsSpeakToChat,
+            supportsDSEE: true
+        )
+    }
 
     public init(
         id: String, name: String, formFactor: SonyDeviceFormFactor,

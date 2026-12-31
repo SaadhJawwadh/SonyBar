@@ -24,3 +24,10 @@ dist/
 # Logs & Temp
 *.log
 /tmp/
+
+# Signing Keys
+*.key
+*.pem
+*.p12
+*.cer
+*.csr

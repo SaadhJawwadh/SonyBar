@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import SonyBar
@@ -66,6 +67,11 @@ struct UpdateServiceTests {
               "name": "SHA256SUMS.txt",
               "browser_download_url": "https://github.com/SaadhJawwadh/SonyBar/releases/download/v1.5.0/SHA256SUMS.txt",
               "size": 92
+            },
+            {
+              "name": "SHA256SUMS.txt.sig",
+              "browser_download_url": "https://github.com/SaadhJawwadh/SonyBar/releases/download/v1.5.0/SHA256SUMS.txt.sig",
+              "size": 89
             }
           ]
         }
@@ -81,6 +87,7 @@ struct UpdateServiceTests {
         #expect(unwrapped.preferredAsset?.kind == .appZip)
         #expect(unwrapped.preferredAsset?.digestSHA256 == Self.sampleHash)
         #expect(unwrapped.checksumAssetURL?.lastPathComponent == "SHA256SUMS.txt")
+        #expect(unwrapped.checksumSignatureAssetURL?.lastPathComponent == "SHA256SUMS.txt.sig")
     }
 
     @Test("Filters drafts and prereleases when parsing GitHub release arrays")
@@ -195,5 +202,34 @@ struct UpdateServiceTests {
             let url = try #require(URL(string: raw))
             #expect(!UpdateService.isTrustedDownloadURL(url))
         }
+    }
+
+    @Test("Verifies Ed25519 signatures and rejects tampered payloads, wrong keys, and malformed signatures")
+    func ed25519SignatureVerification() throws {
+        let privateKey = Curve25519.Signing.PrivateKey()
+        let publicKeyBase64 = privateKey.publicKey.rawRepresentation.base64EncodedString()
+        let wrongPublicKeyBase64 = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+
+        let payload = Data("\(Self.sampleHash)  SonyBar-1.6.0-arm64.zip\n".utf8)
+        let rawSignature = try privateKey.signature(for: payload)
+        let base64Sig = Data(rawSignature.base64EncodedString().utf8)
+        let base64SigWithNewline = Data((rawSignature.base64EncodedString() + "\n").utf8)
+
+        #expect(UpdateService.verifyEd25519Signature(signatureData: base64Sig, for: payload, publicKeyBase64: publicKeyBase64))
+        #expect(UpdateService.verifyEd25519Signature(signatureData: base64SigWithNewline, for: payload, publicKeyBase64: publicKeyBase64))
+        #expect(UpdateService.verifyEd25519Signature(signatureData: rawSignature, for: payload, publicKeyBase64: publicKeyBase64))
+
+        let tamperedPayload = Data("\(Self.sampleHash)  SonyBar-1.6.1-arm64.zip\n".utf8)
+        #expect(!UpdateService.verifyEd25519Signature(signatureData: base64Sig, for: tamperedPayload, publicKeyBase64: publicKeyBase64))
+        #expect(!UpdateService.verifyEd25519Signature(signatureData: base64Sig, for: payload, publicKeyBase64: wrongPublicKeyBase64))
+        #expect(!UpdateService.verifyEd25519Signature(signatureData: Data("not-a-valid-sig".utf8), for: payload, publicKeyBase64: publicKeyBase64))
+        #expect(!UpdateService.verifyEd25519Signature(signatureData: rawSignature.dropLast(), for: payload, publicKeyBase64: publicKeyBase64))
+    }
+
+    @Test("Pinned OTA Ed25519 public key decodes to a valid 32-byte Curve25519 key")
+    func pinnedOTAPublicKeyIsValid() throws {
+        let keyBytes = try #require(Data(base64Encoded: UpdateService.pinnedOTAPublicKeyBase64))
+        #expect(keyBytes.count == 32)
+        _ = try Curve25519.Signing.PublicKey(rawRepresentation: keyBytes)
     }
 }

@@ -25,8 +25,9 @@ public struct SettingsView: View {
     private let externalTab: Binding<SettingsTab>?
     @State private var didCopyReport = false
     @State private var copyResetTask: Task<Void, Never>?
-
-    private let voices = AnnouncementService.availableEnglishVoices()
+    @State private var thresholdSlider: Double = 20
+    @State private var isDraggingThreshold = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let lastCheckFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -104,27 +105,44 @@ public struct SettingsView: View {
                 title: { $0.rawValue }
             )
 
-            switch activeTabBinding.wrappedValue {
-            case .general:
-                generalTab
-            case .voice:
-                voiceTab
-            case .updates:
-                updatesTab
-            case .system:
-                systemTab
+            ZStack(alignment: .top) {
+                activeTabContent
+                    .id(activeTabBinding.wrappedValue)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
             }
+            .animation(reduceMotion ? nil : SonyBarTheme.liquidSpring, value: activeTabBinding.wrappedValue)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             announcements.refreshNotificationStatus()
+            announcements.loadVoicesIfNeeded()
             launchAtLogin.refresh()
+            thresholdSlider = Double(settings.lowBatteryThreshold)
+        }
+        .onChange(of: settings.lowBatteryThreshold) { _, newValue in
+            if !isDraggingThreshold {
+                thresholdSlider = Double(newValue)
+            }
         }
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private var activeTabContent: some View {
+        switch activeTabBinding.wrappedValue {
+        case .general:
+            generalTab
+        case .voice:
+            voiceTab
+        case .updates:
+            updatesTab
+        case .system:
+            systemTab
         }
     }
 
@@ -136,7 +154,22 @@ public struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     cardTitle("Menu Bar & Startup")
 
-                    AlignedToggleRow("Only show icon when connected", isOn: $settings.hideIconWhenDisconnected)
+                    HStack {
+                        Text("Menu Bar Icon")
+                            .font(.system(size: 12))
+                        Spacer()
+                        Picker("Menu Bar Icon", selection: $settings.menuBarVisibility) {
+                            ForEach(MenuBarVisibility.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 170, alignment: .trailing)
+                    }
+                    .help("Choose when SonyBar appears in the menu bar. Relaunch SonyBar anytime to reveal it.")
+
+                    AlignedToggleRow("Only show connected devices", isOn: $settings.hideDisconnectedDevices)
+                        .help("Hides disconnected paired headphones from the main header while another device is connected.")
 
                     HStack {
                         Text("Menu Bar Style")
@@ -148,7 +181,7 @@ public struct SettingsView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 145)
+                        .frame(width: 170, alignment: .trailing)
                     }
 
                     AlignedToggleRow(
@@ -170,9 +203,10 @@ public struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 4)
                             Button("Open Login Items") {
+                                SonyBarHaptics.tap()
                                 launchAtLogin.openLoginItemsSettings()
                             }
-                            .buttonStyle(.bordered)
+                            .sonyBarGlassButton()
                             .controlSize(.mini)
                         }
                     }
@@ -200,7 +234,7 @@ public struct SettingsView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 170)
+                        .frame(width: 170, alignment: .trailing)
                     }
                     .help("Keeping headset setting sends read-only queries on connect so Sony Sound Connect preferences remain untouched.")
 
@@ -209,25 +243,34 @@ public struct SettingsView: View {
                     AlignedToggleRow("Low-Battery Alert", isOn: $settings.lowBatteryAlertEnabled)
 
                     if settings.lowBatteryAlertEnabled {
+                        let snappedThreshold = max(10, min(30, Int((thresholdSlider / 5.0).rounded()) * 5))
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
                                 Text("Alert Threshold")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                Text("\(settings.lowBatteryThreshold)%")
+                                Text("\(snappedThreshold)%")
                                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
+                                    .contentTransition(.numericText())
+                                    .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: snappedThreshold)
                             }
-                            Slider(
-                                value: Binding(
-                                    get: { Double(settings.lowBatteryThreshold) },
-                                    set: { settings.lowBatteryThreshold = Int($0.rounded()) }
-                                ),
-                                in: 10...30,
-                                step: 5
-                            )
+                            Slider(value: $thresholdSlider, in: 10...30) { editing in
+                                isDraggingThreshold = editing
+                                if !editing {
+                                    let snapped = max(10, min(30, Int((thresholdSlider / 5.0).rounded()) * 5))
+                                    thresholdSlider = Double(snapped)
+                                    settings.lowBatteryThreshold = snapped
+                                }
+                            }
+                            .onChange(of: snappedThreshold) { _, newValue in
+                                if isDraggingThreshold && settings.lowBatteryThreshold != newValue {
+                                    SonyBarHaptics.selection()
+                                    settings.lowBatteryThreshold = newValue
+                                }
+                            }
                         }
 
                         AlignedToggleRow("Speak low-battery warning", isOn: $settings.speakLowBatteryAlert)
@@ -293,7 +336,7 @@ public struct SettingsView: View {
                     Spacer()
                     Picker("Voice", selection: $settings.speechVoiceIdentifier) {
                         Text("System Default").tag("")
-                        ForEach(voices) { voice in
+                        ForEach(announcements.availableVoices) { voice in
                             Text(voice.displayName).tag(voice.id)
                         }
                     }
@@ -323,23 +366,27 @@ public struct SettingsView: View {
                             .font(.system(size: 10.5, weight: .medium, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: Int((settings.speechVolume * 100).rounded()))
                     }
                     Slider(value: $settings.speechVolume, in: 0.2...1.0)
                 }
 
                 Button {
+                    SonyBarHaptics.tap()
                     announcements.testAnnouncement(for: bluetooth.selectedDevice)
                 } label: {
                     Label("Test Connection Announcement", systemImage: "speaker.wave.2.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .sonyBarGlassButton()
                 .controlSize(.small)
                 .padding(.top, 2)
             }
         }
         .onAppear {
             announcements.refreshNotificationStatus()
+            announcements.loadVoicesIfNeeded()
         }
     }
 
@@ -360,18 +407,25 @@ public struct SettingsView: View {
                     .foregroundStyle(.orange)
                 Spacer(minLength: 4)
                 Button("Open Settings") {
+                    SonyBarHaptics.tap()
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .buttonStyle(.bordered)
+                .sonyBarGlassButton()
                 .controlSize(.mini)
             case .notDetermined:
                 StatusDot(color: .secondary, size: 6)
                 Text("Notification Permission Not Determined")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                Button("Allow") {
+                    SonyBarHaptics.tap()
+                    announcements.requestNotificationAuthorization()
+                }
+                .sonyBarGlassButton()
+                .controlSize(.mini)
             @unknown default:
                 StatusDot(color: .secondary, size: 6)
                 Text("Notification Status Unknown")
@@ -436,14 +490,16 @@ public struct SettingsView: View {
 
                     HStack(spacing: 8) {
                         Button("GitHub Releases") {
+                            SonyBarHaptics.tap()
                             updater.openReleasePage()
                         }
-                        .buttonStyle(.bordered)
+                        .sonyBarGlassButton()
                         .controlSize(.small)
 
                         Spacer(minLength: 4)
 
                         Button {
+                            SonyBarHaptics.tap()
                             updater.checkForUpdates(userInitiated: true)
                         } label: {
                             HStack(spacing: 5) {
@@ -454,7 +510,7 @@ public struct SettingsView: View {
                                 Text("Check for Updates")
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .sonyBarGlassButton(prominent: true)
                         .controlSize(.small)
                         .disabled(updater.state.isUpdateOperationInFlight)
                     }
@@ -566,7 +622,15 @@ public struct SettingsView: View {
 
             SonyBarCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    cardTitle("Diagnostics Log (\(diagnostics.entries.count))")
+                    HStack(spacing: 4) {
+                        cardTitle("Diagnostics Log")
+                        Text("(\(diagnostics.entries.count))")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: diagnostics.entries.count)
+                    }
 
                     if diagnostics.entries.isEmpty {
                         Text("No diagnostic events recorded yet.")
@@ -594,23 +658,26 @@ public struct SettingsView: View {
 
                     HStack(spacing: 8) {
                         Button("Clear") {
+                            SonyBarHaptics.tap()
                             diagnostics.clear()
                         }
-                        .buttonStyle(.bordered)
+                        .sonyBarGlassButton()
                         .controlSize(.small)
                         .disabled(diagnostics.entries.isEmpty)
 
                         Spacer(minLength: 4)
 
                         Button {
+                            SonyBarHaptics.tap()
                             copyDiagnosticsReport()
                         } label: {
                             Label(
                                 didCopyReport ? "Copied!" : "Copy Report",
                                 systemImage: didCopyReport ? "checkmark" : "doc.on.doc"
                             )
+                            .contentTransition(.symbolEffect(.replace))
                         }
-                        .buttonStyle(.borderedProminent)
+                        .sonyBarGlassButton(prominent: true)
                         .controlSize(.small)
                     }
                 }

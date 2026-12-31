@@ -143,7 +143,7 @@ public enum IOKitBatteryReader {
         }
     }
 
-    private static func normalizeMAC(_ raw: String) -> String {
+    static func normalizeMAC(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
             .replacingOccurrences(of: "-", with: "")
@@ -161,7 +161,7 @@ public enum IOKitBatteryReader {
             .joined(separator: " ")
     }
 
-    private static func namesMatch(entryName: String, targetName: String) -> Bool {
+    static func namesMatch(entryName: String, targetName: String) -> Bool {
         guard !entryName.isEmpty, !targetName.isEmpty else { return false }
         if entryName == targetName { return true }
 

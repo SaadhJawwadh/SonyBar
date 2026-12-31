@@ -9,6 +9,14 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Codable, Se
     public var id: String { rawValue }
 }
 
+public enum MenuBarVisibility: String, CaseIterable, Identifiable, Codable, Sendable {
+    case always = "Always"
+    case whenConnected = "When Connected"
+    case whenActiveAudioOutput = "When Active Output"
+
+    public var id: String { rawValue }
+}
+
 public enum OnConnectModePreference: String, CaseIterable, Identifiable, Codable, Sendable {
     case keepCurrent = "Keep Headset Setting"
     case noiseCanceling = "Noise Canceling"
@@ -33,14 +41,17 @@ public final class AppSettings: ObservableObject {
         static let speakLowBatteryAlert = "sonybar.speakLowBatteryAlert"
         static let onConnectModePreference = "sonybar.onConnectModePreference"
         static let menuBarDisplayStyle = "sonybar.menuBarDisplayStyle"
+        static let menuBarVisibility = "sonybar.menuBarVisibility"
         static let showBatteryInMenuBar = "sonybar.showBatteryInMenuBar"
         static let hideIconWhenDisconnected = "sonybar.hideIconWhenDisconnected"
+        static let hideDisconnectedDevices = "sonybar.hideDisconnectedDevices"
         static let globalHotkeysEnabled = "sonybar.globalHotkeysEnabled"
         static let autoCheckForUpdates = "sonybar.autoCheckForUpdates"
         static let includePrereleaseUpdates = "sonybar.includePrereleaseUpdates"
         static let skippedUpdateVersion = "sonybar.skippedUpdateVersion"
         static let lastUpdateCheckDate = "sonybar.lastUpdateCheckDate"
         static let lastUpdateETag = "sonybar.lastUpdateETag"
+        static let lastUpdateETagEndpoint = "sonybar.lastUpdateETagEndpoint"
     }
 
     private let defaults: UserDefaults
@@ -63,7 +74,14 @@ public final class AppSettings: ObservableObject {
 
     /// AVSpeechUtterance rate (0.35 ... 0.65; default 0.50)
     @Published public var speechRate: Float {
-        didSet { defaults.set(speechRate, forKey: Keys.speechRate) }
+        didSet {
+            let clamped = min(max(speechRate, 0.35), 0.65)
+            if clamped != speechRate {
+                speechRate = clamped
+                return
+            }
+            defaults.set(speechRate, forKey: Keys.speechRate)
+        }
     }
 
     /// AVSpeechUtterance volume (0.2 ... 1.0; default 0.95)
@@ -111,29 +129,43 @@ public final class AppSettings: ObservableObject {
     @Published public var menuBarDisplayStyle: MenuBarDisplayStyle {
         didSet {
             defaults.set(menuBarDisplayStyle.rawValue, forKey: Keys.menuBarDisplayStyle)
-            let shouldShowBattery = menuBarDisplayStyle != .iconOnly
-            if showBatteryInMenuBar != shouldShowBattery {
-                showBatteryInMenuBar = shouldShowBattery
-            }
+            defaults.set(menuBarDisplayStyle != .iconOnly, forKey: Keys.showBatteryInMenuBar)
         }
     }
 
-    @Published public var showBatteryInMenuBar: Bool {
-        didSet {
-            defaults.set(showBatteryInMenuBar, forKey: Keys.showBatteryInMenuBar)
-            if showBatteryInMenuBar {
+    public var showBatteryInMenuBar: Bool {
+        get { menuBarDisplayStyle != .iconOnly }
+        set {
+            if newValue {
                 if menuBarDisplayStyle == .iconOnly {
                     menuBarDisplayStyle = .iconAndBattery
+                } else {
+                    defaults.set(true, forKey: Keys.showBatteryInMenuBar)
                 }
             } else if menuBarDisplayStyle != .iconOnly {
                 menuBarDisplayStyle = .iconOnly
+            } else {
+                defaults.set(false, forKey: Keys.showBatteryInMenuBar)
             }
         }
     }
 
-    /// When true (default), the status bar icon only appears while a supported device is connected
-    @Published public var hideIconWhenDisconnected: Bool {
-        didSet { defaults.set(hideIconWhenDisconnected, forKey: Keys.hideIconWhenDisconnected) }
+    @Published public var menuBarVisibility: MenuBarVisibility {
+        didSet {
+            defaults.set(menuBarVisibility.rawValue, forKey: Keys.menuBarVisibility)
+            defaults.set(menuBarVisibility != .always, forKey: Keys.hideIconWhenDisconnected)
+        }
+    }
+
+    /// Legacy compatibility view over `menuBarVisibility`.
+    public var hideIconWhenDisconnected: Bool {
+        get { menuBarVisibility != .always }
+        set { menuBarVisibility = newValue ? .whenConnected : .always }
+    }
+
+    /// When true (default), hides disconnected paired devices from the main header while another device is connected.
+    @Published public var hideDisconnectedDevices: Bool {
+        didSet { defaults.set(hideDisconnectedDevices, forKey: Keys.hideDisconnectedDevices) }
     }
 
     @Published public var globalHotkeysEnabled: Bool {
@@ -166,10 +198,16 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(lastUpdateETag, forKey: Keys.lastUpdateETag) }
     }
 
+    @Published public var lastUpdateETagEndpoint: String {
+        didSet { defaults.set(lastUpdateETagEndpoint, forKey: Keys.lastUpdateETagEndpoint) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let persistedStyleRaw = defaults.string(forKey: Keys.menuBarDisplayStyle)
+        let persistedVisibilityRaw = defaults.string(forKey: Keys.menuBarVisibility)
         let persistedShowBattery = defaults.object(forKey: Keys.showBatteryInMenuBar) as? Bool
+        let persistedHideIcon = defaults.object(forKey: Keys.hideIconWhenDisconnected) as? Bool
 
         defaults.register(defaults: [
             Keys.speakOnConnect: true,
@@ -183,21 +221,20 @@ public final class AppSettings: ObservableObject {
             Keys.lowBatteryThreshold: 20,
             Keys.speakLowBatteryAlert: true,
             Keys.onConnectModePreference: OnConnectModePreference.keepCurrent.rawValue,
-            Keys.menuBarDisplayStyle: MenuBarDisplayStyle.iconAndBattery.rawValue,
-            Keys.showBatteryInMenuBar: true,
-            Keys.hideIconWhenDisconnected: true,
+            Keys.hideDisconnectedDevices: true,
             Keys.globalHotkeysEnabled: false,
             Keys.autoCheckForUpdates: true,
             Keys.includePrereleaseUpdates: false,
             Keys.skippedUpdateVersion: "",
-            Keys.lastUpdateETag: ""
+            Keys.lastUpdateETag: "",
+            Keys.lastUpdateETagEndpoint: ""
         ])
 
         self.speakOnConnect = defaults.bool(forKey: Keys.speakOnConnect)
         self.speakOnDisconnect = defaults.bool(forKey: Keys.speakOnDisconnect)
         self.showBannerNotification = defaults.bool(forKey: Keys.showBannerNotification)
         self.includeBatteryInAnnouncement = defaults.bool(forKey: Keys.includeBatteryInAnnouncement)
-        self.speechRate = defaults.float(forKey: Keys.speechRate)
+        self.speechRate = min(max(defaults.float(forKey: Keys.speechRate), 0.35), 0.65)
         self.speechVolume = min(max(defaults.float(forKey: Keys.speechVolume), 0.2), 1.0)
         self.speechVoiceIdentifier = defaults.string(forKey: Keys.speechVoiceIdentifier) ?? ""
         self.lowBatteryAlertEnabled = defaults.bool(forKey: Keys.lowBatteryAlertEnabled)
@@ -207,24 +244,29 @@ public final class AppSettings: ObservableObject {
             rawValue: defaults.string(forKey: Keys.onConnectModePreference) ?? ""
         ) ?? .keepCurrent
 
-        let legacyShowBattery = defaults.bool(forKey: Keys.showBatteryInMenuBar)
         if let rawStyle = persistedStyleRaw, let parsed = MenuBarDisplayStyle(rawValue: rawStyle) {
             self.menuBarDisplayStyle = parsed
-            self.showBatteryInMenuBar = parsed != .iconOnly
         } else if persistedShowBattery == false {
             self.menuBarDisplayStyle = .iconOnly
-            self.showBatteryInMenuBar = false
         } else {
             self.menuBarDisplayStyle = .iconAndBattery
-            self.showBatteryInMenuBar = legacyShowBattery
         }
 
-        self.hideIconWhenDisconnected = defaults.bool(forKey: Keys.hideIconWhenDisconnected)
+        if let rawVisibility = persistedVisibilityRaw, let parsed = MenuBarVisibility(rawValue: rawVisibility) {
+            self.menuBarVisibility = parsed
+        } else if persistedHideIcon == false {
+            self.menuBarVisibility = .always
+        } else {
+            self.menuBarVisibility = .whenConnected
+        }
+
+        self.hideDisconnectedDevices = defaults.bool(forKey: Keys.hideDisconnectedDevices)
         self.globalHotkeysEnabled = defaults.bool(forKey: Keys.globalHotkeysEnabled)
         self.autoCheckForUpdates = defaults.bool(forKey: Keys.autoCheckForUpdates)
         self.includePrereleaseUpdates = defaults.bool(forKey: Keys.includePrereleaseUpdates)
         self.skippedUpdateVersion = defaults.string(forKey: Keys.skippedUpdateVersion) ?? ""
         self.lastUpdateCheckDate = defaults.object(forKey: Keys.lastUpdateCheckDate) as? Date
         self.lastUpdateETag = defaults.string(forKey: Keys.lastUpdateETag) ?? ""
+        self.lastUpdateETagEndpoint = defaults.string(forKey: Keys.lastUpdateETagEndpoint) ?? ""
     }
 }

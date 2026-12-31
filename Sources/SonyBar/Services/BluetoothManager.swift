@@ -4,6 +4,28 @@ import IOBluetooth
 import IOKit
 import Combine
 
+/// Pure low-battery alert evaluator with charging suppression and +5% hysteresis.
+public enum LowBatteryEvaluator {
+    public static func evaluate(
+        level: Int?,
+        isAnyCharging: Bool,
+        threshold: Int,
+        alreadyNotified: Bool,
+        enabled: Bool
+    ) -> (shouldNotify: Bool, nextNotified: Bool) {
+        guard enabled, let level else {
+            return (false, alreadyNotified)
+        }
+        if isAnyCharging || level >= threshold + 5 {
+            return (false, false)
+        }
+        if level <= threshold && !alreadyNotified {
+            return (true, true)
+        }
+        return (false, alreadyNotified)
+    }
+}
+
 /// Monitors macOS Bluetooth connections for Sony WH/WF/LinkBuds/ULT/CH headphones
 /// and Google Pixel Buds (Pro 2, Pro, A-Series, 2a), managing Sony MDR v1/v2 and
 /// Google Fast Pair Message Stream RFCOMM channels, sleep/wake lifecycle, retries,
@@ -16,246 +38,43 @@ public final class BluetoothManager: NSObject, ObservableObject {
     @Published public private(set) var isBluetoothPoweredOn: Bool = true
     @Published public private(set) var isRefreshing: Bool = false
 
-    private let announcements: AnnouncementService
-    private let settings: AppSettings
-    private let diagnostics: DiagnosticsLogger?
-    private let monitoring = MonitoringStorage()
+    let announcements: AnnouncementService
+    let settings: AppSettings
+    let diagnostics: DiagnosticsLogger?
+    let monitoring = MonitoringStorage()
 
-    private var rxBuffers: [String: Data] = [:]
-    private var txSequence: [String: UInt8] = [:]
-    private var txQueues: [String: [(MDRDataType, [UInt8])]] = [:]
-    private var awaitingAck: [String: Bool] = [:]
-    private var consecutiveAckTimeouts: [String: Int] = [:]
-    private var ackReconnectAttempts: [String: Int] = [:]
-    private var ackTimeoutTasks: [String: Task<Void, Never>] = [:]
+    var rxBuffers: [String: Data] = [:]
+    var txSequence: [String: UInt8] = [:]
+    var txQueues: [String: MDRTXQueue] = [:]
+    var awaitingAck: [String: Bool] = [:]
+    var consecutiveAckTimeouts: [String: Int] = [:]
+    var ackReconnectAttempts: [String: Int] = [:]
+    var ackTimeoutTasks: [String: Task<Void, Never>] = [:]
 
-    private var retryAttempts: [String: Int] = [:]
-    private var retryTasks: [String: Task<Void, Never>] = [:]
-    private var pendingAnnounceTasks: [String: Task<Void, Never>] = [:]
-    private var pendingModeTasks: [String: Task<Void, Never>] = [:]
-    private var pendingConnectPreference: Set<String> = []
-    private var announcedOnCurrentConnection: Set<String> = []
-    private var wakeTask: Task<Void, Never>?
-    private var iokitTask: Task<Void, Never>?
-    private var refreshResetTask: Task<Void, Never>?
-    private var isSleeping: Bool = false
+    var retryAttempts: [String: Int] = [:]
+    var retryTasks: [String: Task<Void, Never>] = [:]
+    var pendingAnnounceTasks: [String: Task<Void, Never>] = [:]
+    var pendingModeTasks: [String: Task<Void, Never>] = [:]
+    var ringResetTasks: [String: Task<Void, Never>] = [:]
+    var pendingConnectPreference: Set<String> = []
+    var announcedOnCurrentConnection: Set<String> = []
+    var lastConnectEventAt: [String: Date] = [:]
+    var wakeTask: Task<Void, Never>?
+    var iokitTask: Task<Void, Never>?
+    var refreshResetTask: Task<Void, Never>?
+    var isSleeping: Bool = false
 
-    private static let pollIntervalSeconds: TimeInterval = 60.0
-    private static let retryDelaysSeconds: [Double] = [1.5, 3.0, 6.0]
-    private static let maxRXBufferBytes = 16_384
-    private static let maxTXQueueCount = 32
-    private static let maxConsecutiveAckTimeouts = 5
-    private static let maxAckReconnectAttempts = 2
-    private static let maxPendingWriteBuffers = 64
-    private static let maxWriteBufferAge: TimeInterval = 30.0
-    private static let defaultSonyFallbackChannel: BluetoothRFCOMMChannelID = 9
-
-    /// Heap-allocated buffer kept alive until `rfcommChannelWriteComplete` fires so
-    /// `writeAsync` always reads pinned memory.
-    private final class WriteBufferBox: @unchecked Sendable {
-        let address: String
-        let pointer: UnsafeMutableRawPointer
-        let byteCount: Int
-        let createdAt: Date
-
-        init(data: Data, address: String) {
-            self.address = address
-            self.byteCount = data.count
-            self.createdAt = Date()
-            let alloc = UnsafeMutableRawPointer.allocate(
-                byteCount: max(1, data.count),
-                alignment: max(1, MemoryLayout<UInt8>.alignment)
-            )
-            if !data.isEmpty {
-                data.withUnsafeBytes { rawBuffer in
-                    if let source = rawBuffer.baseAddress {
-                        alloc.copyMemory(from: source, byteCount: data.count)
-                    }
-                }
-            }
-            self.pointer = alloc
-        }
-
-        deinit {
-            pointer.deallocate()
-        }
-    }
-
-    /// Thread-safe holder for IOBluetooth notifications, RFCOMM channels, workspace observers,
-    /// timer, and pinned write buffers so `deinit` (nonisolated) can tear down cleanly under
-    /// both Swift 5.9 and Swift 6.
-    private final class MonitoringStorage: @unchecked Sendable {
-        private let lock = NSLock()
-        private var connectNotification: IOBluetoothUserNotification?
-        private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
-        private var workspaceObservers: [NSObjectProtocol] = []
-        private var activeChannels: [String: IOBluetoothRFCOMMChannel] = [:]
-        private var pollTimer: Timer?
-        private var writeBuffers: [UInt: WriteBufferBox] = [:]
-        private var nextWriteToken: UInt = 1
-
-        var hasConnectNotification: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return connectNotification != nil
-        }
-
-        var hasWorkspaceObservers: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return !workspaceObservers.isEmpty
-        }
-
-        func setConnectNotification(_ notification: IOBluetoothUserNotification?) {
-            lock.lock()
-            let old = connectNotification
-            connectNotification = notification
-            lock.unlock()
-            old?.unregister()
-        }
-
-        func setDisconnectNotification(_ notification: IOBluetoothUserNotification?, for address: String) {
-            lock.lock()
-            let old = disconnectNotifications.removeValue(forKey: address)
-            if let notification {
-                disconnectNotifications[address] = notification
-            }
-            lock.unlock()
-            old?.unregister()
-        }
-
-        func setWorkspaceObservers(_ observers: [NSObjectProtocol]) {
-            lock.lock()
-            let old = workspaceObservers
-            workspaceObservers = observers
-            lock.unlock()
-            let center = NSWorkspace.shared.notificationCenter
-            for observer in old {
-                center.removeObserver(observer)
-            }
-        }
-
-        func setPollTimer(_ timer: Timer?) {
-            lock.lock()
-            let old = pollTimer
-            pollTimer = timer
-            lock.unlock()
-            old?.invalidate()
-        }
-
-        func activeChannel(for address: String) -> IOBluetoothRFCOMMChannel? {
-            lock.lock()
-            defer { lock.unlock() }
-            return activeChannels[address]
-        }
-
-        func setActiveChannel(_ channel: IOBluetoothRFCOMMChannel?, for address: String) {
-            lock.lock()
-            let old = activeChannels.removeValue(forKey: address)
-            if let channel {
-                activeChannels[address] = channel
-            }
-            lock.unlock()
-            if let old, old !== channel, old.isOpen() {
-                old.close()
-            }
-        }
-
-        func allActiveAddresses() -> [String] {
-            lock.lock()
-            defer { lock.unlock() }
-            return Array(activeChannels.keys)
-        }
-
-        func storeWriteBuffer(_ box: WriteBufferBox) -> UInt {
-            lock.lock()
-            defer { lock.unlock() }
-            var token = nextWriteToken
-            if token == 0 { token = 1 }
-            while writeBuffers[token] != nil {
-                token &+= 1
-                if token == 0 { token = 1 }
-            }
-            nextWriteToken = token &+ 1
-            if nextWriteToken == 0 { nextWriteToken = 1 }
-            writeBuffers[token] = box
-            return token
-        }
-
-        func takeWriteBuffer(for token: UInt) -> WriteBufferBox? {
-            lock.lock()
-            defer { lock.unlock() }
-            return writeBuffers.removeValue(forKey: token)
-        }
-
-        func sweepStaleWriteBuffers(for address: String?, maxPending: Int, maxAge: TimeInterval) {
-            lock.lock()
-            let now = Date()
-            var keysToRemove: [UInt] = []
-            var candidates: [(UInt, Date)] = []
-
-            for (key, box) in writeBuffers {
-                if let address, box.address != address { continue }
-                if now.timeIntervalSince(box.createdAt) >= maxAge {
-                    keysToRemove.append(key)
-                } else {
-                    candidates.append((key, box.createdAt))
-                }
-            }
-
-            if candidates.count > maxPending {
-                let overflow = candidates
-                    .sorted { $0.1 < $1.1 }
-                    .prefix(candidates.count - maxPending)
-                keysToRemove.append(contentsOf: overflow.map(\.0))
-            }
-
-            var removed: [WriteBufferBox] = []
-            for key in keysToRemove {
-                if let box = writeBuffers.removeValue(forKey: key) {
-                    removed.append(box)
-                }
-            }
-            lock.unlock()
-            _ = removed
-        }
-
-        private static let defaultMaxPendingWriteBuffers = 64
-        private static let defaultMaxWriteBufferAge: TimeInterval = 30.0
-
-        func tearDown() {
-            lock.lock()
-            let timer = pollTimer
-            pollTimer = nil
-            let connect = connectNotification
-            connectNotification = nil
-            let disconnects = Array(disconnectNotifications.values)
-            disconnectNotifications.removeAll()
-            let observers = workspaceObservers
-            workspaceObservers.removeAll()
-            let channels = Array(activeChannels.values)
-            activeChannels.removeAll()
-            lock.unlock()
-
-            timer?.invalidate()
-            connect?.unregister()
-            for note in disconnects {
-                note.unregister()
-            }
-            let center = NSWorkspace.shared.notificationCenter
-            for observer in observers {
-                center.removeObserver(observer)
-            }
-            for channel in channels where channel.isOpen() {
-                channel.close()
-            }
-            sweepStaleWriteBuffers(
-                for: nil,
-                maxPending: Self.defaultMaxPendingWriteBuffers,
-                maxAge: Self.defaultMaxWriteBufferAge
-            )
-        }
-    }
+    static let pollIntervalSeconds: TimeInterval = 60.0
+    static let retryDelaysSeconds: [Double] = [1.5, 3.0, 6.0]
+    static let duplicateConnectDebounceSeconds: TimeInterval = 2.0
+    static let ringAutoResetSeconds: UInt64 = 30
+    static let maxRXBufferBytes = 16_384
+    static let maxTXQueueCount = 32
+    static let maxConsecutiveAckTimeouts = 5
+    static let maxAckReconnectAttempts = 2
+    static let maxPendingWriteBuffers = 64
+    static let maxWriteBufferAge: TimeInterval = 30.0
+    static let defaultSonyFallbackChannel: BluetoothRFCOMMChannelID = 9
 
     public var hasConnectedDevice: Bool {
         devices.contains(where: { $0.isConnected })
@@ -281,6 +100,48 @@ public final class BluetoothManager: NSObject, ObservableObject {
     deinit {
         monitoring.tearDown()
     }
+
+    // MARK: - Batched State Mutations
+
+    func mutateDevice(at idx: Int, _ body: (inout SonyDevice) -> Void) {
+        guard devices.indices.contains(idx) else { return }
+        var updated = devices[idx]
+        body(&updated)
+        if updated != devices[idx] {
+            devices[idx] = updated
+        }
+    }
+
+    func mutateDevice(id: String, _ body: (inout SonyDevice) -> Void) {
+        guard let idx = devices.firstIndex(where: { $0.id == id }) else { return }
+        mutateDevice(at: idx, body)
+    }
+
+    func resetTelemetry(on device: inout SonyDevice) {
+        device.battery = BatteryState()
+        device.batterySource = .none
+        device.hasVolumeReading = false
+        device.remainingBatteryMinutes = nil
+        device.leftBudActive = nil
+        device.rightBudActive = nil
+        device.lowBatteryNotified = false
+        device.isControlChannelReady = false
+        device.controlChannelState = .disconnected
+        device.lastControlError = nil
+        device.isRinging = false
+        device.lastUpdated = Date()
+    }
+
+    func isControlChannelInFlight(_ state: ControlChannelState) -> Bool {
+        switch state {
+        case .connecting, .retrying:
+            return true
+        case .disconnected, .ready, .failed:
+            return false
+        }
+    }
+
+    // MARK: - Lifecycle
 
     public func startMonitoring() {
         updateBluetoothPowerState(triggerRefreshOnPowerUp: false)
@@ -315,6 +176,7 @@ public final class BluetoothManager: NSObject, ObservableObject {
         ackReconnectAttempts.removeAll()
         retryAttempts.removeAll()
         pendingConnectPreference.removeAll()
+        lastConnectEventAt.removeAll()
         monitoring.tearDown()
         isRefreshing = false
         diagnostics?.log("Stopped Bluetooth monitoring", category: .bluetooth)
@@ -369,11 +231,17 @@ public final class BluetoothManager: NSObject, ObservableObject {
         for address in addresses {
             clearChannelState(for: address)
         }
-        for idx in devices.indices {
-            devices[idx].isControlChannelReady = false
-            devices[idx].controlChannelState = .disconnected
-            devices[idx].isRinging = false
+
+        var updatedDevices = devices
+        for idx in updatedDevices.indices {
+            updatedDevices[idx].isControlChannelReady = false
+            updatedDevices[idx].controlChannelState = .disconnected
+            updatedDevices[idx].isRinging = false
         }
+        if updatedDevices != devices {
+            devices = updatedDevices
+        }
+
         retryAttempts.removeAll()
         diagnostics?.log("System sleeping — paused Bluetooth channels and polling", category: .bluetooth)
     }
@@ -395,7 +263,7 @@ public final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    private func cancelAllDeviceTasks() {
+    func cancelAllDeviceTasks() {
         for task in ackTimeoutTasks.values { task.cancel() }
         ackTimeoutTasks.removeAll()
         for task in retryTasks.values { task.cancel() }
@@ -404,9 +272,11 @@ public final class BluetoothManager: NSObject, ObservableObject {
         pendingAnnounceTasks.removeAll()
         for task in pendingModeTasks.values { task.cancel() }
         pendingModeTasks.removeAll()
+        for task in ringResetTasks.values { task.cancel() }
+        ringResetTasks.removeAll()
     }
 
-    private func updateBluetoothPowerState(triggerRefreshOnPowerUp: Bool) {
+    func updateBluetoothPowerState(triggerRefreshOnPowerUp: Bool) {
         let poweredOn = IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON
         let previous = isBluetoothPoweredOn
         if previous != poweredOn {
@@ -422,9 +292,13 @@ public final class BluetoothManager: NSObject, ObservableObject {
                 for address in monitoring.allActiveAddresses() {
                     clearChannelState(for: address)
                 }
-                for idx in devices.indices where devices[idx].isConnected {
-                    devices[idx].isConnected = false
-                    resetDeviceTelemetry(at: idx)
+                var updatedDevices = devices
+                for idx in updatedDevices.indices where updatedDevices[idx].isConnected {
+                    updatedDevices[idx].isConnected = false
+                    resetTelemetry(on: &updatedDevices[idx])
+                }
+                if updatedDevices != devices {
+                    devices = updatedDevices
                 }
             } else if triggerRefreshOnPowerUp {
                 refreshPairedDevices(announceNewlyConnected: false)
@@ -433,6 +307,8 @@ public final class BluetoothManager: NSObject, ObservableObject {
             isBluetoothPoweredOn = false
         }
     }
+
+    // MARK: - Device Discovery & Connect/Disconnect
 
     public func refreshPairedDevices(announceNewlyConnected: Bool = false) {
         isRefreshing = true
@@ -469,28 +345,34 @@ public final class BluetoothManager: NSObject, ObservableObject {
                 existing.isConnected = isConnected
                 existing.name = name
                 existing.formFactor = classification.formFactor
-                existing.modelFamily = classification.modelFamily
-                if existing.protocolVersion != .v1 || classification.preferredProtocol == .fastPair {
+
+                if classification.preferredProtocol == .fastPair {
+                    existing.protocolVersion = .fastPair
+                    existing.modelFamily = .pixelBuds
+                } else if existing.modelFamily == .wh1000xm6 {
                     existing.protocolVersion = classification.preferredProtocol
+                } else if existing.protocolVersion == .v1 {
+                    existing.modelFamily = .v1Legacy
+                } else {
+                    existing.protocolVersion = classification.preferredProtocol
+                    existing.modelFamily = classification.modelFamily
                 }
+
                 if wasConnected && !isConnected {
                     clearDeviceConnectionState(for: address)
-                    existing.battery = BatteryState()
-                    existing.batterySource = .none
-                    existing.hasVolumeReading = false
-                    existing.remainingBatteryMinutes = nil
-                    existing.leftBudActive = nil
-                    existing.rightBudActive = nil
-                    existing.lowBatteryNotified = false
-                    existing.isControlChannelReady = false
-                    existing.controlChannelState = .disconnected
-                    existing.lastControlError = nil
-                    existing.isRinging = false
-                    existing.lastUpdated = Date()
+                    resetTelemetry(on: &existing)
                 }
+
                 discovered.append(existing)
-                if isConnected && (!wasConnected || !existing.isControlChannelReady) {
-                    pendingAttachments.append((btDevice, announceNewlyConnected && !wasConnected, !wasConnected))
+
+                if isConnected && !wasConnected {
+                    pendingAttachments.append((btDevice, announceNewlyConnected, true))
+                } else if isConnected && wasConnected {
+                    let channelOpen = monitoring.activeChannel(for: address)?.isOpen() == true
+                    let inFlight = isControlChannelInFlight(existing.controlChannelState)
+                    if !existing.isControlChannelReady && !channelOpen && !inFlight {
+                        pendingAttachments.append((btDevice, false, false))
+                    }
                 }
             } else {
                 let model = SonyDevice(
@@ -508,9 +390,12 @@ public final class BluetoothManager: NSObject, ObservableObject {
             }
         }
 
-        devices = discovered.sorted {
+        let sorted = discovered.sorted {
             if $0.isConnected != $1.isConnected { return $0.isConnected }
             return $0.name < $1.name
+        }
+        if sorted != devices {
+            devices = sorted
         }
 
         for (btDevice, shouldAnnounce, isFreshConnect) in pendingAttachments {
@@ -534,7 +419,7 @@ public final class BluetoothManager: NSObject, ObservableObject {
 
     /// Classifies paired Bluetooth devices by name first, then falls back to cached SDP service UUIDs
     /// so user-renamed headphones continue to work.
-    private func classifyDevice(_ btDevice: IOBluetoothDevice) -> (
+    func classifyDevice(_ btDevice: IOBluetoothDevice) -> (
         supported: Bool,
         formFactor: SonyDeviceFormFactor,
         preferredProtocol: MDRProtocolVersion,
@@ -593,16 +478,54 @@ public final class BluetoothManager: NSObject, ObservableObject {
         let classification = classifyDevice(device)
         guard classification.supported else { return }
 
+        // Guard re-entrant profile/ACL connect notifications on an already-connected device
+        // so active RFCOMM channels and retry loops are never torn down repeatedly.
+        if let idx = devices.firstIndex(where: { $0.id == address }), devices[idx].isConnected {
+            mutateDevice(at: idx) { existing in
+                existing.name = name
+                existing.formFactor = classification.formFactor
+                if classification.preferredProtocol == .fastPair {
+                    existing.protocolVersion = .fastPair
+                    existing.modelFamily = .pixelBuds
+                } else if existing.modelFamily == .wh1000xm6 {
+                    existing.protocolVersion = classification.preferredProtocol
+                } else if existing.protocolVersion != .v1 {
+                    existing.protocolVersion = classification.preferredProtocol
+                    existing.modelFamily = classification.modelFamily
+                }
+            }
+
+            let current = devices[idx]
+            let channelOpen = monitoring.activeChannel(for: address)?.isOpen() == true
+            if channelOpen
+                || current.controlChannelState == .ready
+                || isControlChannelInFlight(current.controlChannelState) {
+                return
+            }
+
+            let now = Date()
+            if let last = lastConnectEventAt[address],
+               now.timeIntervalSince(last) < Self.duplicateConnectDebounceSeconds {
+                return
+            }
+            lastConnectEventAt[address] = now
+            openControlChannel(for: device, address: address, isRetry: false)
+            return
+        }
+
+        lastConnectEventAt[address] = Date()
         announcedOnCurrentConnection.remove(address)
         clearDeviceConnectionState(for: address)
 
         if let idx = devices.firstIndex(where: { $0.id == address }) {
-            devices[idx].isConnected = true
-            devices[idx].name = name
-            devices[idx].formFactor = classification.formFactor
-            devices[idx].modelFamily = classification.modelFamily
-            devices[idx].protocolVersion = classification.preferredProtocol
-            resetDeviceTelemetry(at: idx)
+            mutateDevice(at: idx) { existing in
+                existing.isConnected = true
+                existing.name = name
+                existing.formFactor = classification.formFactor
+                existing.modelFamily = classification.modelFamily
+                existing.protocolVersion = classification.preferredProtocol
+                resetTelemetry(on: &existing)
+            }
         } else {
             let newDevice = SonyDevice(
                 id: address,
@@ -627,11 +550,14 @@ public final class BluetoothManager: NSObject, ObservableObject {
 
         clearDeviceConnectionState(for: address)
         announcedOnCurrentConnection.remove(address)
+        lastConnectEventAt.removeValue(forKey: address)
         monitoring.setDisconnectNotification(nil, for: address)
 
         if let idx = devices.firstIndex(where: { $0.id == address }) {
-            devices[idx].isConnected = false
-            resetDeviceTelemetry(at: idx)
+            mutateDevice(at: idx) { existing in
+                existing.isConnected = false
+                resetTelemetry(on: &existing)
+            }
         }
         if selectedDeviceID == address {
             selectedDeviceID = devices.first(where: { $0.isConnected })?.id ?? devices.first?.id
@@ -641,26 +567,13 @@ public final class BluetoothManager: NSObject, ObservableObject {
         announcements.announceDisconnected(deviceName: name)
     }
 
-    private func resetDeviceTelemetry(at idx: Int) {
-        devices[idx].battery = BatteryState()
-        devices[idx].batterySource = .none
-        devices[idx].hasVolumeReading = false
-        devices[idx].remainingBatteryMinutes = nil
-        devices[idx].leftBudActive = nil
-        devices[idx].rightBudActive = nil
-        devices[idx].lowBatteryNotified = false
-        devices[idx].isControlChannelReady = false
-        devices[idx].controlChannelState = .disconnected
-        devices[idx].lastControlError = nil
-        devices[idx].isRinging = false
-        devices[idx].lastUpdated = Date()
-    }
-
-    private func clearDeviceConnectionState(for address: String) {
+    func clearDeviceConnectionState(for address: String) {
         pendingAnnounceTasks[address]?.cancel()
         pendingAnnounceTasks.removeValue(forKey: address)
         pendingModeTasks[address]?.cancel()
         pendingModeTasks.removeValue(forKey: address)
+        ringResetTasks[address]?.cancel()
+        ringResetTasks.removeValue(forKey: address)
         pendingConnectPreference.remove(address)
         retryTasks[address]?.cancel()
         retryTasks.removeValue(forKey: address)
@@ -669,7 +582,7 @@ public final class BluetoothManager: NSObject, ObservableObject {
         clearChannelState(for: address)
     }
 
-    private func clearChannelState(for address: String) {
+    func clearChannelState(for address: String) {
         ackTimeoutTasks[address]?.cancel()
         ackTimeoutTasks.removeValue(forKey: address)
         txQueues.removeValue(forKey: address)
@@ -684,14 +597,21 @@ public final class BluetoothManager: NSObject, ObservableObject {
         )
     }
 
-    private func setControlState(_ state: ControlChannelState, error: String? = nil, for address: String) {
-        guard let idx = devices.firstIndex(where: { $0.id == address }) else { return }
-        devices[idx].controlChannelState = state
-        devices[idx].lastControlError = error
-        devices[idx].isControlChannelReady = (state == .ready)
+    func setControlState(_ state: ControlChannelState, error: String? = nil, for address: String) {
+        mutateDevice(id: address) { device in
+            device.controlChannelState = state
+            device.lastControlError = error
+            device.isControlChannelReady = (state == .ready)
+        }
     }
 
-    private func attachToConnectedDevice(_ btDevice: IOBluetoothDevice, announce: Bool, isFreshConnect: Bool) {
+    func setStatusMessage(_ message: String) {
+        if statusMessage != message {
+            statusMessage = message
+        }
+    }
+
+    func attachToConnectedDevice(_ btDevice: IOBluetoothDevice, announce: Bool, isFreshConnect: Bool) {
         guard let address = btDevice.addressString else { return }
         if isFreshConnect {
             pendingConnectPreference.insert(address)
@@ -713,7 +633,7 @@ public final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    private func fireConnectAnnouncementIfNeeded(for address: String) {
+    func fireConnectAnnouncementIfNeeded(for address: String) {
         guard !announcedOnCurrentConnection.contains(address),
               let device = devices.first(where: { $0.id == address && $0.isConnected }) else { return }
         announcedOnCurrentConnection.insert(address)
@@ -722,182 +642,47 @@ public final class BluetoothManager: NSObject, ObservableObject {
         announcements.announceConnected(device: device)
     }
 
+    // MARK: - Public Controls
+
     public func reconnectControlChannel(for deviceID: String) {
         ackReconnectAttempts.removeValue(forKey: deviceID)
         performAutomaticControlReconnect(for: deviceID, logPrefix: "Manual control channel reconnect requested")
     }
 
-    private func performAutomaticControlReconnect(for deviceID: String, logPrefix: String = "Automatic control channel reconnect") {
-        guard let btDevice = IOBluetoothDevice(addressString: deviceID), btDevice.isConnected() else { return }
-        retryTasks[deviceID]?.cancel()
-        retryTasks.removeValue(forKey: deviceID)
-        retryAttempts[deviceID] = 0
-        pendingModeTasks[deviceID]?.cancel()
-        pendingModeTasks.removeValue(forKey: deviceID)
-        clearChannelState(for: deviceID)
-        diagnostics?.log("\(logPrefix) for \(deviceID)", category: .bluetooth)
-        openControlChannel(for: btDevice, address: deviceID, isRetry: false)
-    }
-
-    private func openControlChannel(for btDevice: IOBluetoothDevice, address: String, isRetry: Bool) {
-        guard !isSleeping else { return }
-        if !isRetry {
-            retryTasks[address]?.cancel()
-            retryTasks.removeValue(forKey: address)
-            retryAttempts[address] = 0
-        }
-
-        if let existing = monitoring.activeChannel(for: address), existing.isOpen() {
-            setControlState(.ready, error: nil, for: address)
-            enqueueInitialQueries(for: address, applyConnectPreference: false)
-            return
-        }
-
-        let currentAttempt = retryAttempts[address] ?? 0
-        setControlState(isRetry ? .retrying(attempt: max(1, currentAttempt)) : .connecting, error: nil, for: address)
-
-        let isPixel = devices.first(where: { $0.id == address })?.isPixelBuds ?? false
-        let name = devices.first(where: { $0.id == address })?.name ?? address
-        let resolvedChannel: BluetoothRFCOMMChannelID?
-
-        if isPixel {
-            resolvedChannel = resolveRFCOMMChannelID(for: btDevice, uuids: [FastPairProtocol.serviceUUID])
-        } else {
-            resolvedChannel = resolveRFCOMMChannelID(
-                for: btDevice,
-                uuids: [MDRFrameCodec.serviceUUIDv2, MDRFrameCodec.serviceUUIDv1]
-            )
-        }
-
-        guard let channelID = resolvedChannel else {
-            btDevice.performSDPQuery(nil)
-            diagnostics?.log("SDP record missing for \(name) — running active SDP query", category: .bluetooth)
-
-            if !isPixel && currentAttempt >= 1 {
-                diagnostics?.log(
-                    "Trying fallback Sony RFCOMM channel \(Self.defaultSonyFallbackChannel) for \(name)",
-                    category: .bluetooth,
-                    level: .warning
-                )
-                openRFCOMM(on: btDevice, address: address, channelID: Self.defaultSonyFallbackChannel, isPixel: false)
-                return
-            }
-
-            let reason = isPixel
-                ? "Fast Pair service not discovered yet"
-                : "Sony MDR service not discovered yet"
-            statusMessage = isPixel ? "Discovering Pixel Buds Fast Pair service…" : "Discovering Sony MDR service…"
-            scheduleRetry(for: address, reason: reason)
-            return
-        }
-
-        openRFCOMM(on: btDevice, address: address, channelID: channelID, isPixel: isPixel)
-    }
-
-    private func openRFCOMM(
-        on btDevice: IOBluetoothDevice,
-        address: String,
-        channelID: BluetoothRFCOMMChannelID,
-        isPixel: Bool
-    ) {
-        var channel: IOBluetoothRFCOMMChannel?
-        let result = btDevice.openRFCOMMChannelAsync(&channel, withChannelID: channelID, delegate: self)
-        if result == kIOReturnSuccess, let opened = channel {
-            monitoring.setActiveChannel(opened, for: address)
-            txSequence[address] = 0
-            rxBuffers[address] = Data()
-            txQueues[address] = []
-            awaitingAck[address] = false
-            consecutiveAckTimeouts[address] = 0
-        } else {
-            let reason = isPixel
-                ? "Fast Pair channel busy — retry"
-                : "RFCOMM busy — close Sound Connect on phone"
-            diagnostics?.log(
-                "openRFCOMMChannelAsync failed for \(address) ch=\(channelID) (status=\(result))",
-                category: .bluetooth,
-                level: .warning
-            )
-            scheduleRetry(for: address, reason: reason)
-        }
-    }
-
-    private func scheduleRetry(for address: String, reason: String) {
-        guard !isSleeping,
-              let device = devices.first(where: { $0.id == address }),
-              device.isConnected else {
-            return
-        }
-
-        let nextAttempt = (retryAttempts[address] ?? 0) + 1
-        guard nextAttempt <= Self.retryDelaysSeconds.count else {
-            retryTasks[address]?.cancel()
-            retryTasks.removeValue(forKey: address)
-            setControlState(.failed(reason), error: reason, for: address)
-            statusMessage = reason
-            diagnostics?.log(
-                "Control channel failed for \(device.name) after \(Self.retryDelaysSeconds.count) attempts: \(reason)",
-                category: .bluetooth,
-                level: .error
-            )
-            return
-        }
-
-        retryAttempts[address] = nextAttempt
-        let delay = Self.retryDelaysSeconds[nextAttempt - 1]
-        setControlState(.retrying(attempt: nextAttempt), error: nil, for: address)
-        statusMessage = "Retrying \(device.name) (\(nextAttempt)/\(Self.retryDelaysSeconds.count))…"
-        diagnostics?.log(
-            "Retry \(nextAttempt)/\(Self.retryDelaysSeconds.count) for \(device.name) in \(delay)s (\(reason))",
-            category: .bluetooth,
-            level: .warning
-        )
-
-        retryTasks[address]?.cancel()
-        retryTasks[address] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self, !self.isSleeping else { return }
-            guard let btDevice = IOBluetoothDevice(addressString: address), btDevice.isConnected() else { return }
-            self.openControlChannel(for: btDevice, address: address, isRetry: true)
-        }
-    }
-
-    private func resolveRFCOMMChannelID(for btDevice: IOBluetoothDevice, uuids: [String]) -> BluetoothRFCOMMChannelID? {
-        for uuidString in uuids {
-            if let sdpUUID = makeSDPUUID(from: uuidString),
-               let record = btDevice.getServiceRecord(for: sdpUUID) {
-                var cid: BluetoothRFCOMMChannelID = 0
-                if record.getRFCOMMChannelID(&cid) == kIOReturnSuccess {
-                    if let addr = btDevice.addressString, let idx = devices.firstIndex(where: { $0.id == addr }) {
-                        if !devices[idx].isPixelBuds && devices[idx].modelFamily != .wh1000xm6 {
-                            devices[idx].protocolVersion = (uuidString == MDRFrameCodec.serviceUUIDv2) ? .v2 : .v1
-                        }
-                    }
-                    return cid
-                }
-            }
-        }
-        return nil
-    }
-
-    private func makeSDPUUID(from uuidString: String) -> IOBluetoothSDPUUID? {
-        guard let uuid = UUID(uuidString: uuidString) else { return nil }
-        var bytes = uuid.uuid
-        return withUnsafeBytes(of: &bytes) { IOBluetoothSDPUUID(bytes: $0.baseAddress, length: 16) }
-    }
-
     public func connect(deviceID: String) {
         guard let btDevice = IOBluetoothDevice(addressString: deviceID) else { return }
+        if btDevice.isConnected() {
+            attachToConnectedDevice(btDevice, announce: false, isFreshConnect: false)
+            return
+        }
         statusMessage = "Connecting…"
         diagnostics?.log("Opening Bluetooth connection to \(deviceID)", category: .bluetooth)
-        btDevice.openConnection()
+        let status = btDevice.openConnection(self)
+        if status != kIOReturnSuccess {
+            let message = "Failed to start connection (status \(status))"
+            statusMessage = message
+            diagnostics?.log(message, category: .bluetooth, level: .warning)
+        }
+    }
+
+    @objc nonisolated public func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
+        guard status != kIOReturnSuccess else { return }
+        let name = device?.name ?? device?.addressString ?? "device"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let message = "Could not connect to \(name) (status \(status))"
+            self.statusMessage = message
+            self.diagnostics?.log(message, category: .bluetooth, level: .warning)
+        }
     }
 
     public func disconnect(deviceID: String) {
-        guard let btDevice = IOBluetoothDevice(addressString: deviceID) else { return }
         clearDeviceConnectionState(for: deviceID)
+        statusMessage = "Disconnecting…"
         diagnostics?.log("Closing Bluetooth connection to \(deviceID)", category: .bluetooth)
-        btDevice.closeConnection()
+        Task.detached(priority: .userInitiated) {
+            _ = IOBluetoothDevice(addressString: deviceID)?.closeConnection()
+        }
     }
 
     public func announceCurrentStatus(for deviceID: String) {
@@ -910,7 +695,9 @@ public final class BluetoothManager: NSObject, ObservableObject {
     }
 
     public func cycleNoiseControl(for deviceID: String) {
-        guard let device = devices.first(where: { $0.id == deviceID }), device.isConnected else { return }
+        guard let device = devices.first(where: { $0.id == deviceID }),
+              device.isConnected,
+              device.capabilities.supportsNoiseControl else { return }
         let nextMode: NoiseControlMode
         switch device.noiseControlMode {
         case .noiseCanceling:
@@ -931,16 +718,24 @@ public final class BluetoothManager: NSObject, ObservableObject {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
         let level = ambientLevel ?? devices[idx].ambientLevel
         let voice = focusOnVoice ?? devices[idx].focusOnVoice
-        devices[idx].noiseControlMode = mode
-        devices[idx].ambientLevel = level
-        devices[idx].focusOnVoice = voice
+        let isPixel = devices[idx].isPixelBuds
+        let modelFamily = devices[idx].modelFamily
+        let fpVersion = devices[idx].fastPairANCVersion
+        let fpUIToggles = devices[idx].fastPairUIToggles
+        let fpSettable = devices[idx].fastPairSettableToggles
 
-        if devices[idx].isPixelBuds {
+        mutateDevice(at: idx) { device in
+            device.noiseControlMode = mode
+            device.ambientLevel = level
+            device.focusOnVoice = voice
+        }
+
+        if isPixel {
             let packet = FastPairProtocol.setANCState(
                 mode: mode,
-                version: devices[idx].fastPairANCVersion,
-                uiToggles: devices[idx].fastPairUIToggles,
-                settableToggles: devices[idx].fastPairSettableToggles
+                version: fpVersion,
+                uiToggles: fpUIToggles,
+                settableToggles: fpSettable
             )
             writeRawData(packet, to: deviceID)
         } else {
@@ -949,7 +744,7 @@ public final class BluetoothManager: NSObject, ObservableObject {
                     mode: mode,
                     ambientLevel: level,
                     focusOnVoice: voice,
-                    modelFamily: devices[idx].modelFamily
+                    modelFamily: modelFamily
                 ),
                 to: deviceID
             )
@@ -958,41 +753,71 @@ public final class BluetoothManager: NSObject, ObservableObject {
 
     public func ringPixelBuds(mask: UInt8, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }), devices[idx].isPixelBuds else { return }
-        devices[idx].isRinging = (mask != 0x00)
+        ringResetTasks[deviceID]?.cancel()
+        ringResetTasks.removeValue(forKey: deviceID)
+
+        let isRinging = (mask != 0x00)
+        mutateDevice(at: idx) { device in
+            device.isRinging = isRinging
+        }
         writeRawData(FastPairProtocol.ringDevice(mask: mask), to: deviceID)
+
+        if isRinging {
+            ringResetTasks[deviceID] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: Self.ringAutoResetSeconds * 1_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.ringResetTasks.removeValue(forKey: deviceID)
+                self.mutateDevice(id: deviceID) { device in
+                    device.isRinging = false
+                }
+            }
+        }
     }
 
     public func setVolume(_ level: Int, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }), !devices[idx].isPixelBuds else { return }
         let clamped = max(0, min(30, level))
-        devices[idx].volume = clamped
-        devices[idx].hasVolumeReading = true
+        mutateDevice(at: idx) { device in
+            device.volume = clamped
+            device.hasVolumeReading = true
+        }
         enqueueSonyPayload(MDRCommands.setVolume(clamped), to: deviceID)
     }
 
     public func setEQPreset(_ preset: EQPreset, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }), !devices[idx].isPixelBuds else { return }
-        devices[idx].eqPreset = preset
+        mutateDevice(at: idx) { device in
+            device.eqPreset = preset
+        }
         enqueueSonyPayload(MDRCommands.setEQ(preset: preset), to: deviceID)
     }
 
     public func setSpeakToChat(_ enabled: Bool, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }), !devices[idx].isPixelBuds else { return }
-        devices[idx].speakToChatEnabled = enabled
+        let modelFamily = devices[idx].modelFamily
+        let sensitivity = devices[idx].speakToChatSensitivity
+        let timeout = devices[idx].speakToChatTimeout
+        mutateDevice(at: idx) { device in
+            device.speakToChatEnabled = enabled
+        }
         let payload = MDRCommands.setSpeakToChat(
             enabled: enabled,
-            modelFamily: devices[idx].modelFamily,
-            sensitivity: devices[idx].speakToChatSensitivity,
-            timeout: devices[idx].speakToChatTimeout
+            modelFamily: modelFamily,
+            sensitivity: sensitivity,
+            timeout: timeout
         )
         enqueueSonyPayload(payload, to: deviceID)
     }
 
     public func setDSEEExtreme(_ enabled: Bool, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }), !devices[idx].isPixelBuds else { return }
-        devices[idx].dseeExtremeEnabled = enabled
+        mutateDevice(at: idx) { device in
+            device.dseeExtremeEnabled = enabled
+        }
         enqueueSonyPayload(MDRCommands.setDSEE(enabled: enabled), to: deviceID)
     }
+
+    // MARK: - Polling & Battery Helpers
 
     public func pollAllConnectedDevices() {
         guard !isSleeping else { return }
@@ -1003,13 +828,14 @@ public final class BluetoothManager: NSObject, ObservableObject {
         for device in devices where device.isConnected {
             if monitoring.activeChannel(for: device.id)?.isOpen() == true {
                 enqueueStatePoll(for: device.id)
-            } else if let btDevice = IOBluetoothDevice(addressString: device.id) {
+            } else if !isControlChannelInFlight(device.controlChannelState),
+                      let btDevice = IOBluetoothDevice(addressString: device.id) {
                 openControlChannel(for: btDevice, address: device.id, isRetry: false)
             }
         }
     }
 
-    private func syncIOKitBatteryFallback() {
+    func syncIOKitBatteryFallback() {
         let targets: [(id: String, name: String)] = devices
             .filter { $0.isConnected && $0.batterySource != .rfcomm }
             .map { (id: $0.id, name: $0.name) }
@@ -1026,437 +852,70 @@ public final class BluetoothManager: NSObject, ObservableObject {
     }
 
     private func applyIOKitSnapshots(_ snapshots: [String: IOKitBatteryReader.Snapshot]) {
+        var updatedDevices = devices
+        var changedIDs: [String] = []
+
         for (id, snap) in snapshots {
-            guard let idx = devices.firstIndex(where: { $0.id == id && $0.isConnected }),
-                  devices[idx].batterySource != .rfcomm else {
+            guard let idx = updatedDevices.firstIndex(where: { $0.id == id && $0.isConnected }),
+                  updatedDevices[idx].batterySource != .rfcomm else {
                 continue
             }
 
             var updated = false
-            if devices[idx].formFactor == .earbuds {
-                if let l = snap.left { devices[idx].battery.leftLevel = l; updated = true }
-                if let r = snap.right { devices[idx].battery.rightLevel = r; updated = true }
-                if let c = snap.cradle { devices[idx].battery.caseLevel = c; updated = true }
-                if devices[idx].battery.leftLevel == nil && devices[idx].battery.rightLevel == nil,
+            if updatedDevices[idx].formFactor == .earbuds {
+                if let l = snap.left { updatedDevices[idx].battery.leftLevel = l; updated = true }
+                if let r = snap.right { updatedDevices[idx].battery.rightLevel = r; updated = true }
+                if let c = snap.cradle { updatedDevices[idx].battery.caseLevel = c; updated = true }
+                if updatedDevices[idx].battery.leftLevel == nil && updatedDevices[idx].battery.rightLevel == nil,
                    let combined = snap.single {
-                    devices[idx].battery.singleLevel = combined
+                    updatedDevices[idx].battery.singleLevel = combined
                     updated = true
                 }
             } else if let s = snap.single {
-                devices[idx].battery.singleLevel = s
+                updatedDevices[idx].battery.singleLevel = s
                 updated = true
             }
 
             if updated {
-                devices[idx].batterySource = .iokit
-                devices[idx].lastUpdated = Date()
-                evaluateLowBattery(forIndex: idx)
+                updatedDevices[idx].batterySource = .iokit
+                updatedDevices[idx].lastUpdated = Date()
+                changedIDs.append(id)
             }
+        }
+
+        if updatedDevices != devices {
+            devices = updatedDevices
+        }
+
+        for id in changedIDs {
+            evaluateLowBattery(forID: id)
         }
     }
 
-    private func evaluateLowBattery(forIndex idx: Int) {
-        guard settings.lowBatteryAlertEnabled else { return }
+    func evaluateLowBattery(forID id: String) {
+        guard let idx = devices.firstIndex(where: { $0.id == id }) else { return }
         let device = devices[idx]
-        guard device.isConnected, let level = device.battery.lowestActiveLevel else { return }
+        guard device.isConnected else { return }
 
-        if device.battery.isAnyCharging || level >= settings.lowBatteryThreshold + 5 {
-            if device.lowBatteryNotified {
-                devices[idx].lowBatteryNotified = false
-            }
-            return
+        let result = LowBatteryEvaluator.evaluate(
+            level: device.battery.lowestActiveLevel,
+            isAnyCharging: device.battery.isAnyCharging,
+            threshold: settings.lowBatteryThreshold,
+            alreadyNotified: device.lowBatteryNotified,
+            enabled: settings.lowBatteryAlertEnabled
+        )
+
+        if result.nextNotified != device.lowBatteryNotified {
+            mutateDevice(at: idx) { $0.lowBatteryNotified = result.nextNotified }
         }
 
-        if level <= settings.lowBatteryThreshold && !device.lowBatteryNotified {
-            devices[idx].lowBatteryNotified = true
+        if result.shouldNotify, let level = device.battery.lowestActiveLevel {
             diagnostics?.log(
                 "Low battery alert triggered for \(device.name) at \(level)% (threshold \(settings.lowBatteryThreshold)%)",
                 category: .bluetooth,
                 level: .warning
             )
             announcements.announceLowBattery(device: devices[idx], level: level)
-        }
-    }
-
-    private func enqueueInitialQueries(for address: String, applyConnectPreference: Bool) {
-        guard let device = devices.first(where: { $0.id == address }) else { return }
-        if device.isPixelBuds {
-            writeRawData(FastPairProtocol.requestActiveComponents(), to: address)
-            writeRawData(FastPairProtocol.getANCState(), to: address)
-        } else {
-            enqueueSonyPayload(MDRCommands.initProtocolInfo(), to: address)
-            enqueueSonyPayload(MDRCommands.initSupportFunction(), to: address)
-            enqueueStatePoll(for: address)
-        }
-
-        guard applyConnectPreference else { return }
-        let preference = settings.onConnectModePreference
-        guard preference != .keepCurrent else { return }
-
-        let targetMode: NoiseControlMode?
-        switch preference {
-        case .keepCurrent: targetMode = nil
-        case .noiseCanceling: targetMode = .noiseCanceling
-        case .ambientSound: targetMode = .ambientSound
-        case .off: targetMode = .off
-        }
-        guard let mode = targetMode else { return }
-
-        if device.isPixelBuds {
-            // Give getANCState a brief window to populate Fast Pair version/toggle flags first.
-            pendingModeTasks[address]?.cancel()
-            pendingModeTasks[address] = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                guard !Task.isCancelled, let self, !self.isSleeping else { return }
-                guard let current = self.devices.first(where: { $0.id == address }),
-                      current.isConnected, current.isControlChannelReady else {
-                    return
-                }
-                self.diagnostics?.log(
-                    "Applying on-connect mode preference (\(mode.label(for: current.modelFamily))) to \(current.name)",
-                    category: .protocolLayer
-                )
-                self.setNoiseControl(mode: mode, for: address)
-            }
-        } else {
-            diagnostics?.log(
-                "Applying on-connect mode preference (\(mode.label(for: device.modelFamily))) to \(device.name)",
-                category: .protocolLayer
-            )
-            setNoiseControl(mode: mode, for: address)
-        }
-    }
-
-    private func enqueueStatePoll(for address: String) {
-        guard let device = devices.first(where: { $0.id == address }) else { return }
-        if device.isPixelBuds {
-            writeRawData(FastPairProtocol.requestActiveComponents(), to: address)
-            writeRawData(FastPairProtocol.getANCState(), to: address)
-            return
-        }
-        if device.formFactor == .earbuds {
-            enqueueSonyPayload(MDRCommands.getBattery(type: .leftRight, protocolVersion: device.protocolVersion), to: address)
-            enqueueSonyPayload(MDRCommands.getBattery(type: .cradle, protocolVersion: device.protocolVersion), to: address)
-        } else {
-            enqueueSonyPayload(MDRCommands.getBattery(type: .single, protocolVersion: device.protocolVersion), to: address)
-        }
-        enqueueSonyPayload(MDRCommands.getNCASM(modelFamily: device.modelFamily), to: address)
-        enqueueSonyPayload(MDRCommands.getVolume(), to: address)
-        enqueueSonyPayload(MDRCommands.getDSEE(), to: address)
-        enqueueSonyPayload(MDRCommands.getSpeakToChat(modelFamily: device.modelFamily), to: address)
-        if device.modelFamily != .wh1000xm6 {
-            enqueueSonyPayload(MDRCommands.getEQ(), to: address)
-        }
-    }
-
-    private func enqueueSonyPayload(_ payload: [UInt8], to address: String, dataType: MDRDataType = .dataMDR) {
-        guard monitoring.activeChannel(for: address)?.isOpen() == true else { return }
-        var queue = txQueues[address] ?? []
-
-        if let key = MDRCommands.coalescingKey(for: payload),
-           let existingIndex = queue.firstIndex(where: { MDRCommands.coalescingKey(for: $0.1) == key }) {
-            queue[existingIndex] = (dataType, payload)
-        } else {
-            queue.append((dataType, payload))
-        }
-
-        if queue.count > Self.maxTXQueueCount {
-            let overflow = queue.count - Self.maxTXQueueCount
-            queue.removeFirst(overflow)
-            diagnostics?.log(
-                "TX queue cap reached on \(address) — dropped \(overflow) oldest command(s)",
-                category: .protocolLayer,
-                level: .warning
-            )
-        }
-
-        txQueues[address] = queue
-        pumpSonyQueue(for: address)
-    }
-
-    private func pumpSonyQueue(for address: String) {
-        guard awaitingAck[address] != true,
-              let channel = monitoring.activeChannel(for: address),
-              channel.isOpen(),
-              var queue = txQueues[address],
-              !queue.isEmpty else {
-            return
-        }
-
-        let (dataType, payload) = queue.removeFirst()
-        txQueues[address] = queue
-        awaitingAck[address] = true
-
-        let seq = txSequence[address] ?? 0
-        txSequence[address] = 1 - (seq & 1)
-        let encoded = MDRFrameCodec.encode(MDRFrame(dataType: dataType, sequenceNumber: seq, payload: payload))
-        writeRawData(encoded, on: channel, address: address)
-
-        ackTimeoutTasks[address]?.cancel()
-        ackTimeoutTasks[address] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, let self, !self.isSleeping else { return }
-            self.awaitingAck[address] = false
-            let timeouts = (self.consecutiveAckTimeouts[address] ?? 0) + 1
-            self.consecutiveAckTimeouts[address] = timeouts
-
-            if timeouts >= Self.maxConsecutiveAckTimeouts {
-                self.consecutiveAckTimeouts[address] = 0
-                let nextAckReconnect = (self.ackReconnectAttempts[address] ?? 0) + 1
-                if nextAckReconnect > Self.maxAckReconnectAttempts {
-                    self.clearChannelState(for: address)
-                    let reason = "Control channel unresponsive (no ACK after \(Self.maxAckReconnectAttempts) reconnects)"
-                    self.setControlState(.failed(reason), error: reason, for: address)
-                    self.statusMessage = reason
-                    self.diagnostics?.log(
-                        "\(reason) on \(address)",
-                        category: .protocolLayer,
-                        level: .error
-                    )
-                    return
-                }
-                self.ackReconnectAttempts[address] = nextAckReconnect
-                self.diagnostics?.log(
-                    "\(timeouts) consecutive ACK timeouts on \(address) — reconnecting control channel (\(nextAckReconnect)/\(Self.maxAckReconnectAttempts))",
-                    category: .protocolLayer,
-                    level: .warning
-                )
-                self.performAutomaticControlReconnect(for: address)
-                return
-            }
-
-            self.pumpSonyQueue(for: address)
-        }
-    }
-
-    private func writeRawData(_ data: Data, to address: String) {
-        guard let channel = monitoring.activeChannel(for: address), channel.isOpen() else { return }
-        writeRawData(data, on: channel, address: address)
-    }
-
-    private func writeRawData(_ data: Data, on channel: IOBluetoothRFCOMMChannel, address: String) {
-        guard !data.isEmpty, data.count <= Int(UInt16.max) else { return }
-        monitoring.sweepStaleWriteBuffers(
-            for: address,
-            maxPending: Self.maxPendingWriteBuffers,
-            maxAge: Self.maxWriteBufferAge
-        )
-        let box = WriteBufferBox(data: data, address: address)
-        let token = monitoring.storeWriteBuffer(box)
-        let refcon = UnsafeMutableRawPointer(bitPattern: token)
-        let status = channel.writeAsync(box.pointer, length: UInt16(data.count), refcon: refcon)
-        if status != kIOReturnSuccess {
-            _ = monitoring.takeWriteBuffer(for: token)
-            diagnostics?.log(
-                "RFCOMM writeAsync failed on \(address) (status=\(status))",
-                category: .protocolLayer,
-                level: .warning
-            )
-            if !channel.isOpen() || status == kIOReturnNotOpen || status == kIOReturnOffline || status == kIOReturnNoDevice {
-                clearChannelState(for: address)
-                scheduleRetry(for: address, reason: "RFCOMM write failed (status \(status))")
-            }
-        }
-    }
-
-    private func applySony(event: MDRCommands.ParsedEvent, to address: String) {
-        guard let idx = devices.firstIndex(where: { $0.id == address }) else { return }
-        devices[idx].lastUpdated = Date()
-        switch event {
-        case let .singleBattery(level, charging):
-            devices[idx].battery.singleLevel = level
-            devices[idx].battery.singleCharging = charging
-            devices[idx].batterySource = .rfcomm
-            evaluateLowBattery(forIndex: idx)
-            if pendingAnnounceTasks[address] != nil { fireConnectAnnouncementIfNeeded(for: address) }
-        case let .dualBattery(left, leftCharging, right, rightCharging):
-            devices[idx].battery.leftLevel = left
-            devices[idx].battery.leftCharging = leftCharging
-            devices[idx].battery.rightLevel = right
-            devices[idx].battery.rightCharging = rightCharging
-            devices[idx].batterySource = .rfcomm
-            evaluateLowBattery(forIndex: idx)
-            if pendingAnnounceTasks[address] != nil { fireConnectAnnouncementIfNeeded(for: address) }
-        case let .cradleBattery(level, charging):
-            devices[idx].battery.caseLevel = level
-            devices[idx].battery.caseCharging = charging
-            devices[idx].batterySource = .rfcomm
-        case let .ncasm(mode, ambientLevel, focusOnVoice):
-            devices[idx].noiseControlMode = mode
-            devices[idx].ambientLevel = ambientLevel
-            devices[idx].focusOnVoice = focusOnVoice
-        case let .volume(level):
-            devices[idx].volume = level
-            devices[idx].hasVolumeReading = true
-        case let .eqPreset(preset):
-            devices[idx].eqPreset = preset
-        case let .dseeExtreme(enabled):
-            devices[idx].dseeExtremeEnabled = enabled
-        case let .speakToChat(enabled, sensitivity, timeout):
-            devices[idx].speakToChatEnabled = enabled
-            if let sensitivity { devices[idx].speakToChatSensitivity = sensitivity }
-            if let timeout { devices[idx].speakToChatTimeout = timeout }
-        }
-    }
-
-    private func applyFastPair(event: FastPairProtocol.ParsedEvent, to address: String) {
-        guard let idx = devices.firstIndex(where: { $0.id == address }) else { return }
-        devices[idx].lastUpdated = Date()
-        switch event {
-        case let .battery(left, leftChg, right, rightChg, cradle, cradleChg):
-            if let left { devices[idx].battery.leftLevel = left }
-            devices[idx].battery.leftCharging = leftChg
-            if let right { devices[idx].battery.rightLevel = right }
-            devices[idx].battery.rightCharging = rightChg
-            if let cradle {
-                devices[idx].battery.caseLevel = cradle
-                devices[idx].battery.caseCharging = cradleChg
-            }
-            devices[idx].batterySource = .rfcomm
-            evaluateLowBattery(forIndex: idx)
-            if pendingAnnounceTasks[address] != nil { fireConnectAnnouncementIfNeeded(for: address) }
-        case let .remainingBatteryMinutes(mins):
-            devices[idx].remainingBatteryMinutes = mins
-        case let .activeComponents(leftActive, rightActive):
-            devices[idx].leftBudActive = leftActive
-            devices[idx].rightBudActive = rightActive
-        case let .ancState(version, uiToggles, settableToggles, mode):
-            devices[idx].fastPairANCVersion = version
-            devices[idx].fastPairUIToggles = uiToggles
-            devices[idx].fastPairSettableToggles = settableToggles
-            devices[idx].noiseControlMode = mode
-        case let .firmwareVersion(fw):
-            devices[idx].firmwareVersion = fw
-        }
-    }
-}
-
-extension BluetoothManager: IOBluetoothRFCOMMChannelDelegate {
-    nonisolated public func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
-        guard let address = rfcommChannel?.getDevice()?.addressString else { return }
-        Task { @MainActor [weak self] in
-            guard let self, !self.isSleeping else { return }
-            if error == kIOReturnSuccess {
-                self.retryTasks[address]?.cancel()
-                self.retryTasks.removeValue(forKey: address)
-                self.retryAttempts[address] = 0
-                self.consecutiveAckTimeouts[address] = 0
-                self.setControlState(.ready, error: nil, for: address)
-                if let name = self.devices.first(where: { $0.id == address })?.name {
-                    self.statusMessage = "\(name) ready"
-                    self.diagnostics?.log("Control channel ready: \(name)", category: .bluetooth)
-                }
-                let shouldApplyPreference = self.pendingConnectPreference.remove(address) != nil
-                self.enqueueInitialQueries(for: address, applyConnectPreference: shouldApplyPreference)
-            } else {
-                self.clearChannelState(for: address)
-                self.diagnostics?.log(
-                    "rfcommChannelOpenComplete failed on \(address) (status=\(error))",
-                    category: .bluetooth,
-                    level: .warning
-                )
-                self.scheduleRetry(for: address, reason: "Control channel open failed (status \(error))")
-            }
-        }
-    }
-
-    nonisolated public func rfcommChannelWriteComplete(
-        _ rfcommChannel: IOBluetoothRFCOMMChannel!,
-        refcon: UnsafeMutableRawPointer!,
-        status error: IOReturn
-    ) {
-        guard let refcon else { return }
-        let token = UInt(bitPattern: refcon)
-        let box = monitoring.takeWriteBuffer(for: token)
-        guard error != kIOReturnSuccess else { return }
-        let address = box?.address ?? rfcommChannel?.getDevice()?.addressString
-        Task { @MainActor [weak self] in
-            guard let self, let address else { return }
-            self.diagnostics?.log(
-                "RFCOMM async write completed with error \(error) on \(address)",
-                category: .protocolLayer,
-                level: .warning
-            )
-            if self.monitoring.activeChannel(for: address)?.isOpen() == false {
-                self.clearChannelState(for: address)
-                self.scheduleRetry(for: address, reason: "RFCOMM write error (status \(error))")
-            }
-        }
-    }
-
-    nonisolated public func rfcommChannelData(
-        _ rfcommChannel: IOBluetoothRFCOMMChannel!,
-        data dataPointer: UnsafeMutableRawPointer!,
-        length dataLength: Int
-    ) {
-        guard let address = rfcommChannel?.getDevice()?.addressString,
-              let dataPointer,
-              dataLength > 0 else {
-            return
-        }
-        let chunk = Data(bytes: dataPointer, count: dataLength)
-        Task { @MainActor [weak self] in
-            guard let self, !self.isSleeping else { return }
-            var buffer = self.rxBuffers[address] ?? Data()
-            buffer.append(chunk)
-            if buffer.count > Self.maxRXBufferBytes {
-                buffer.removeFirst(buffer.count - Self.maxRXBufferBytes)
-                self.diagnostics?.log(
-                    "RX buffer exceeded \(Self.maxRXBufferBytes) bytes on \(address) — trimmed oldest bytes",
-                    category: .protocolLayer,
-                    level: .warning
-                )
-            }
-
-            let isPixel = self.devices.first(where: { $0.id == address })?.isPixelBuds ?? false
-            if isPixel {
-                let packets = FastPairProtocol.extractPackets(from: &buffer)
-                self.rxBuffers[address] = buffer
-                for packet in packets {
-                    if let event = FastPairProtocol.parse(packet) {
-                        self.applyFastPair(event: event, to: address)
-                    }
-                }
-            } else {
-                let rawFrames = MDRFrameCodec.extractFrames(from: &buffer)
-                self.rxBuffers[address] = buffer
-                for raw in rawFrames {
-                    guard let frame = try? MDRFrameCodec.decode(raw) else { continue }
-                    self.ackReconnectAttempts[address] = 0
-                    if frame.dataType == .ack {
-                        self.ackTimeoutTasks[address]?.cancel()
-                        self.ackTimeoutTasks.removeValue(forKey: address)
-                        self.awaitingAck[address] = false
-                        self.consecutiveAckTimeouts[address] = 0
-                        self.pumpSonyQueue(for: address)
-                        continue
-                    }
-                    if let channel = self.monitoring.activeChannel(for: address) {
-                        self.writeRawData(
-                            MDRFrameCodec.encode(MDRCommands.ackFrame(forReceivedSequence: frame.sequenceNumber)),
-                            on: channel,
-                            address: address
-                        )
-                    }
-                    if frame.dataType == .dataMDR || frame.dataType == .dataMDRNo2,
-                       let event = MDRCommands.parse(payload: frame.payload) {
-                        self.applySony(event: event, to: address)
-                    }
-                }
-            }
-        }
-    }
-
-    nonisolated public func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
-        guard let address = rfcommChannel?.getDevice()?.addressString else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.clearChannelState(for: address)
-            guard let idx = self.devices.firstIndex(where: { $0.id == address }) else { return }
-            self.devices[idx].isControlChannelReady = false
-            self.devices[idx].controlChannelState = .disconnected
-            self.devices[idx].isRinging = false
-            self.diagnostics?.log("Control channel closed: \(self.devices[idx].name)", category: .bluetooth)
         }
     }
 }

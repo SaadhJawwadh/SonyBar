@@ -5,6 +5,7 @@ public struct QuickTogglesView: View {
     private let device: SonyDevice
     @ObservedObject private var settings: AppSettings
     @ObservedObject private var systemAudio: SystemAudioService
+    private let isCurrentAudioOutput: Bool
     private let onVolumeChange: (Int) -> Void
     private let onEQChange: (EQPreset) -> Void
     private let onSpeakToChatToggle: (Bool) -> Void
@@ -14,11 +15,13 @@ public struct QuickTogglesView: View {
 
     @State private var volumeSlider: Double = 15
     @State private var isDraggingVolume = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         device: SonyDevice,
         settings: AppSettings,
         systemAudio: SystemAudioService,
+        isCurrentAudioOutput: Bool = true,
         onVolumeChange: @escaping (Int) -> Void,
         onEQChange: @escaping (EQPreset) -> Void,
         onSpeakToChatToggle: @escaping (Bool) -> Void,
@@ -29,6 +32,7 @@ public struct QuickTogglesView: View {
         self.device = device
         self._settings = ObservedObject(wrappedValue: settings)
         self._systemAudio = ObservedObject(wrappedValue: systemAudio)
+        self.isCurrentAudioOutput = isCurrentAudioOutput
         self.onVolumeChange = onVolumeChange
         self.onEQChange = onEQChange
         self.onSpeakToChatToggle = onSpeakToChatToggle
@@ -59,12 +63,15 @@ public struct QuickTogglesView: View {
                     isOn: $settings.speakOnConnect
                 )
 
-                Button(action: onAnnounceNow) {
+                Button {
+                    SonyBarHaptics.tap()
+                    onAnnounceNow()
+                } label: {
                     Label("Announce Status Now", systemImage: "speaker.wave.3.fill")
                         .font(.system(size: 11.5, weight: .medium))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .sonyBarGlassButton()
                 .controlSize(.small)
                 .padding(.top, 2)
             }
@@ -82,12 +89,25 @@ public struct QuickTogglesView: View {
 
     // MARK: - Sony Controls
 
+    @ViewBuilder
     private var sonyControls: some View {
-        Group {
+        let caps = device.capabilities
+        let hasToggles = caps.supportsSpeakToChat || caps.supportsDSEE
+
+        if caps.supportsHeadphoneVolume {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Label("Headphone Volume", systemImage: "speaker.wave.2")
-                        .font(.system(size: 12))
+                    HStack(spacing: 7) {
+                        Image(systemName: "speaker.wave.2")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: 16, alignment: .center)
+                            .accessibilityHidden(true)
+                        Text("Headphone Volume")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     if !device.hasVolumeReading {
                         Text("Syncing")
@@ -98,81 +118,113 @@ public struct QuickTogglesView: View {
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(device.hasVolumeReading ? Color.secondary : Color.secondary.opacity(0.7))
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: Int(volumeSlider.rounded()))
                 }
 
-                Slider(value: $volumeSlider, in: 0...30, step: 1) { editing in
+                Slider(value: $volumeSlider, in: 0...30) { editing in
                     isDraggingVolume = editing
                     if !editing {
-                        onVolumeChange(Int(volumeSlider.rounded()))
+                        let snapped = Int(volumeSlider.rounded())
+                        volumeSlider = Double(snapped)
+                        onVolumeChange(snapped)
+                    }
+                }
+                .onChange(of: Int(volumeSlider.rounded())) { _, _ in
+                    if isDraggingVolume {
+                        SonyBarHaptics.selection()
                     }
                 }
                 .accessibilityLabel("Headphone Volume")
                 .accessibilityValue("\(Int(volumeSlider.rounded())) of 30")
             }
+        }
 
-            if device.modelFamily != .wh1000xm6 {
+        if caps.supportsEQ {
+            if caps.supportsHeadphoneVolume {
                 Divider()
-                HStack {
-                    Label("Equalizer", systemImage: "slider.vertical.3")
+            }
+            HStack {
+                HStack(spacing: 7) {
+                    Image(systemName: "slider.vertical.3")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 16, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text("Equalizer")
                         .font(.system(size: 12))
-                    Spacer()
-                    Picker(
-                        "Equalizer",
-                        selection: Binding(
-                            get: { device.eqPreset },
-                            set: { onEQChange($0) }
-                        )
-                    ) {
-                        ForEach(EQPreset.allCases) { preset in
-                            Text(preset.displayName).tag(preset)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 145)
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
                 }
+                Spacer()
+                Picker(
+                    "Equalizer",
+                    selection: Binding(
+                        get: { device.eqPreset },
+                        set: { onEQChange($0) }
+                    )
+                ) {
+                    ForEach(EQPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 145)
+            }
+        }
+
+        if hasToggles {
+            if caps.supportsHeadphoneVolume || caps.supportsEQ {
+                Divider()
             }
 
-            Divider()
-
-            AlignedToggleRow(
-                "Speak-to-Chat",
-                systemImage: "bubble.left.and.text.bubble.right",
-                isOn: Binding(
-                    get: { device.speakToChatEnabled },
-                    set: { onSpeakToChatToggle($0) }
+            if caps.supportsSpeakToChat {
+                AlignedToggleRow(
+                    "Speak-to-Chat",
+                    systemImage: "bubble.left.and.text.bubble.right",
+                    isOn: Binding(
+                        get: { device.speakToChatEnabled },
+                        set: { onSpeakToChatToggle($0) }
+                    )
                 )
-            )
-            .help("Preserves sensitivity and timeout configured in Sony Sound Connect")
+                .help("Preserves sensitivity and timeout configured in Sony Sound Connect")
+            }
 
-            AlignedToggleRow(
-                "DSEE Extreme",
-                systemImage: "sparkles",
-                isOn: Binding(
-                    get: { device.dseeExtremeEnabled },
-                    set: { onDSEEToggle($0) }
+            if caps.supportsDSEE {
+                AlignedToggleRow(
+                    "DSEE Extreme",
+                    systemImage: "sparkles",
+                    isOn: Binding(
+                        get: { device.dseeExtremeEnabled },
+                        set: { onDSEEToggle($0) }
+                    )
                 )
-            )
+            }
         }
     }
 
     // MARK: - Pixel Buds Controls
 
     private var pixelBudsControls: some View {
-        Group {
+        let showAlternateOutput = !isCurrentAudioOutput && !systemAudio.currentOutputDeviceName.isEmpty
+
+        return Group {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Button {
+                        SonyBarHaptics.tap()
                         systemAudio.setMuted(!systemAudio.isMuted)
                     } label: {
                         Image(systemName: systemAudio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(systemAudio.isMuted ? Color.red : Color.primary)
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     .buttonStyle(.plain)
                     .help(systemAudio.isMuted ? "Unmute" : "Mute")
                     .accessibilityLabel(systemAudio.isMuted ? "Unmute output volume" : "Mute output volume")
 
-                    Text("Output Volume")
+                    Text(showAlternateOutput ? "Mac Output Volume" : "Output Volume")
                         .font(.system(size: 12))
 
                     Spacer()
@@ -181,17 +233,26 @@ public struct QuickTogglesView: View {
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(systemAudio.isMuted ? Color.red : Color.secondary)
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : SonyBarTheme.snappySpring, value: Int(systemAudio.outputVolume.rounded()))
+                }
+
+                if showAlternateOutput {
+                    Text(systemAudio.currentOutputDeviceName)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
                 Slider(
                     value: Binding(
                         get: { systemAudio.outputVolume },
-                        set: { systemAudio.setVolume(percent: $0) }
+                        set: { systemAudio.setVolume(percent: $0.rounded()) }
                     ),
-                    in: 0...100,
-                    step: 1
+                    in: 0...100
                 )
-                .accessibilityLabel("Output Volume")
+                .accessibilityLabel(showAlternateOutput ? "Mac Output Volume" : "Output Volume")
                 .accessibilityValue(systemAudio.isMuted ? "Muted" : "\(Int(systemAudio.outputVolume.rounded())) percent")
             }
 
@@ -213,27 +274,40 @@ public struct QuickTogglesView: View {
                 }
 
                 HStack(spacing: 5) {
-                    Button("Ring L") { onRingPixelBuds(0x02) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-                    Button("Ring R") { onRingPixelBuds(0x01) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-                    Button("Both") { onRingPixelBuds(0x03) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-                    Button("Stop") { onRingPixelBuds(0x00) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(device.isRinging ? .red : .secondary)
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
+                    Button("Ring L") {
+                        SonyBarHaptics.tap()
+                        onRingPixelBuds(0x02)
+                    }
+                    .sonyBarGlassButton()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    Button("Ring R") {
+                        SonyBarHaptics.tap()
+                        onRingPixelBuds(0x01)
+                    }
+                    .sonyBarGlassButton()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    Button("Both") {
+                        SonyBarHaptics.tap()
+                        onRingPixelBuds(0x03)
+                    }
+                    .sonyBarGlassButton()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    Button("Stop") {
+                        SonyBarHaptics.tap()
+                        onRingPixelBuds(0x00)
+                    }
+                    .sonyBarGlassButton(prominent: true)
+                    .tint(device.isRinging ? .red : .secondary)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
                 }
             }
 
             Button {
+                SonyBarHaptics.tap()
                 if let url = URL(string: "https://mypixelbuds.google.com") {
                     NSWorkspace.shared.open(url)
                 }
@@ -242,7 +316,7 @@ public struct QuickTogglesView: View {
                     .font(.system(size: 11, weight: .medium))
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .sonyBarGlassButton()
             .controlSize(.small)
         }
     }

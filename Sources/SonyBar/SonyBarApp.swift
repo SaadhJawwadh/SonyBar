@@ -130,7 +130,7 @@ final class SonyBarAppDelegate: NSObject, NSApplicationDelegate {
         popoverController?.tearDown()
         bluetooth?.stopMonitoring()
         systemAudio?.stopListening()
-        updater?.stopBackgroundChecks()
+        updater?.invalidate()
         hotkeys?.unregisterAll()
         cancellables.removeAll()
     }
